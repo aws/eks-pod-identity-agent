@@ -287,6 +287,9 @@ func TestSessionProvider_ARequestDuringARefreshExchangesOnItsOwn(t *testing.T) {
 	g.Expect(first.Credentials.AccessKeyID).To(Equal(exchangeKey(1)))
 
 	h.waitForCalls(t, 2)
+	// The refresh starts halfway through the session's life, so wait for the
+	// cached session to pass its eviction time.
+	h.eventuallyCached(t, testSessionPodUID, "")
 	second, err := h.session(testSessionPodUID)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(second.Credentials.AccessKeyID).To(Equal(exchangeKey(3)), "the request must not wait on the refresh")

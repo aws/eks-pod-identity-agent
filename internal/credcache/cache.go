@@ -334,7 +334,12 @@ func (c *Cache) ttls(source credentials.CredentialSource, credsDuration time.Dur
 	if source == credentials.SourceIMDS {
 		return min(imdsRefreshInterval, c.renewalTtl), expiring.NoExpiration
 	}
-	return min(credsDuration, c.renewalTtl), credsDuration
+	// Refresh Auth Service credentials once half their remaining lifetime has
+	// passed. Refreshing only at expiry would leave short-lived credentials (such
+	// as the 1-hour ones issued for a targetRoleArn) in the cache until just
+	// before they expire, so SDKs that refresh ahead of expiry would keep getting
+	// the same credentials back.
+	return min(credsDuration/2, c.renewalTtl), credsDuration
 }
 
 // onRefresh is the sweep's refresh callback: renew e, drop it on an irrecoverable
@@ -456,7 +461,14 @@ func (c *Cache) keep(ctx context.Context, podUID string, e *Entry) {
 	log := logger.FromContext(ctx)
 	credsDuration, valid := c.CredentialsWithinValidTtl(e)
 	if !valid {
+		// The refresh falls due before the eviction, so drop the entry here
+		// instead of leaving every sweep to refresh it until it expires.
 		log.Infof("Evicting credentials since they are too old")
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if _, ok := c.containsLocked(podUID, e); ok {
+			c.items.Delete(podUID)
+		}
 		return
 	}
 	calculatedRetryInterval := c.retryInterval + time.Duration(rand.Int63n(int64(c.maxRetryJitter)))

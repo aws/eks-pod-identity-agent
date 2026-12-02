@@ -173,7 +173,8 @@ func TestCache_Ttls(t *testing.T) {
 		wantEviction time.Duration
 	}{
 		{"IMDS refreshes at imdsRefreshInterval when below renewalTtl", credentials.SourceIMDS, 6 * time.Hour, imdsRefreshInterval, expiring.NoExpiration},
-		{"Auth Service short creds", credentials.SourceAuthService, 2 * time.Hour, 2 * time.Hour, 2 * time.Hour},
+		{"Auth Service short creds refresh at half their lifetime", credentials.SourceAuthService, 2 * time.Hour, 1 * time.Hour, 2 * time.Hour},
+		{"Auth Service 1h target role creds refresh at half their lifetime", credentials.SourceAuthService, 1 * time.Hour, 30 * time.Minute, 1 * time.Hour},
 		{"Auth Service long creds capped by renewalTtl", credentials.SourceAuthService, 6 * time.Hour, 3 * time.Hour, 6 * time.Hour},
 	}
 
@@ -199,15 +200,15 @@ func TestCache_Ttls(t *testing.T) {
 }
 
 // TestCache_Store_SchedulesRefreshAndEviction verifies an Auth Service entry
-// refreshes at the earlier of its expiry and the renewal TTL, and is evicted at
-// its expiry.
+// refreshes at the earlier of half its remaining lifetime and the renewal TTL,
+// and is evicted at its expiry.
 func TestCache_Store_SchedulesRefreshAndEviction(t *testing.T) {
 	tests := []struct {
 		name        string
 		credsDur    time.Duration
 		wantRefresh time.Duration
 	}{
-		{"credentials shorter than the renewal TTL refresh at expiry", time.Hour, time.Hour},
+		{"credentials shorter than the renewal TTL refresh at half their lifetime", time.Hour, 30 * time.Minute},
 		{"credentials longer than the renewal TTL refresh at the renewal TTL", 6 * time.Hour, 3 * time.Hour},
 	}
 

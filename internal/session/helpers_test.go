@@ -39,8 +39,8 @@ const (
 	sessionTestTimeout = 5 * time.Second
 
 	// dueSoon is the lifetime of a session a sweeping fixture refreshes: its
-	// refresh and eviction both fall due this long after it's stored, so from
-	// then on Get no longer finds it.
+	// refresh falls due half this long after it's stored and its eviction this
+	// long after, so from then on Get no longer finds it.
 	dueSoon = 200 * time.Millisecond
 
 	testClusterName    = "example-cluster"
@@ -452,8 +452,8 @@ func (h *sessionFixture) shortSessionFor(n int64) *eksauthtest.Session {
 	return h.sessionLiving(n, dueSoon)
 }
 
-// sessionLiving is sessionFor living d. A sweeping fixture refreshes it once d
-// has passed, and again d after keeping it over a failed refresh.
+// sessionLiving is sessionFor living d. A sweeping fixture refreshes it once
+// half of d has passed.
 func (h *sessionFixture) sessionLiving(n int64, d time.Duration) *eksauthtest.Session {
 	session := h.sessionFor(n)
 	session.Expiration = h.clock.Now().Add(d)
