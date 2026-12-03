@@ -14,14 +14,20 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/eksauth"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"k8s.io/client-go/kubernetes"
 
 	"go.amzn.com/eks/eks-pod-identity-agent/configuration"
+	"go.amzn.com/eks/eks-pod-identity-agent/internal/kube"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/middleware/logger"
+	"go.amzn.com/eks/eks-pod-identity-agent/internal/podstore"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/sharedcredsrotater"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/grpcserver"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/handlers"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/server"
 )
+
+// flagEnablePodLiveness is the flag that has renewals skip pods gone from the node.
+const flagEnablePodLiveness = "enable-pod-liveness"
 
 var (
 	serverPort              uint16
@@ -36,6 +42,7 @@ var (
 	refreshQps              int
 	rotateCredentials       bool
 	enableIMDSCredentials   bool
+	enablePodLiveness       bool
 
 	// Workload identity tunables. The values the workload identity path shares
 	// with the Pod Identity webhook, the CSI driver or EKS Auth are constants in
@@ -159,7 +166,8 @@ func createServers(ctx context.Context, cfg aws.Config) ([]runnable, error) {
 		EnableIMDS:         enableIMDSCredentials,
 	}
 	workloadIdentityOpts := newWorkloadIdentityServerOpts(cfg)
-	wiClients, err := buildSharedCredentialManager(ctx, &credentialOpts, &workloadIdentityOpts)
+	wiClients, podLivenessSync, err := buildSharedCredentialManager(ctx, &credentialOpts, &workloadIdentityOpts,
+		enablePodLiveness)
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +181,9 @@ func createServers(ctx context.Context, cfg aws.Config) ([]runnable, error) {
 	// add health probes listening on host's network
 	servers = append(servers, server.NewProbeServer(fmt.Sprintf("localhost:%d", probePort), bindHosts, serverPort))
 	servers = append(servers, server.NewMetricsServer(fmt.Sprintf("%s:%d", metricsAddress, metricsPort), bindHosts, serverPort))
+	if podLivenessSync != nil {
+		servers = append(servers, podLivenessSync)
+	}
 
 	// Last, so a tier that cannot be built, or a socket that cannot be bound,
 	// fails the boot before anything is serving. Nothing here waits for the API
@@ -190,18 +201,81 @@ var newCredentialManager = handlers.NewCredentialManager
 
 // buildSharedCredentialManager builds the workload identity clients, nil with the
 // feature off, then the one credential manager every bind host and the session
-// tier share. Its cache refreshes with the clients' shared token minter. It
-// returns the clients for the workload identity servers.
+// tier share. Its cache refreshes with the clients' shared token minter and,
+// with podLiveness, checks the node-scoped pod store before each renewal. It
+// returns the clients for the workload identity servers and the loop that syncs
+// the pod liveness store, nil when there is none to run.
 func buildSharedCredentialManager(ctx context.Context, credentialOpts *handlers.EksCredentialHandlerOpts,
-	workloadIdentityOpts *handlers.WorkloadIdentityServerOpts) (*workloadIdentityClients, error) {
+	workloadIdentityOpts *handlers.WorkloadIdentityServerOpts, podLiveness bool) (*workloadIdentityClients, runnable, error) {
 	wiClients, err := newWorkloadIdentityClients(ctx, *workloadIdentityOpts)
 	if err != nil {
-		return nil, fmt.Errorf("building the workload identity clients (--%s=false turns workload identity off): %w",
+		return nil, nil, fmt.Errorf("building the workload identity clients (--%s=false turns workload identity off): %w",
 			handlers.FlagEnableWorkloadIdentity, err)
 	}
 	credentialOpts.WorkloadIdentityTokens = wiClients.credentialTokens()
+	var podLivenessSync runnable
+	if podLiveness {
+		credentialOpts.PodStore, podLivenessSync = newPodLivenessStore(ctx, *credentialOpts,
+			workloadIdentityOpts.NodeKubeconfig, wiClients)
+	}
 	shareCredentialManager(newCredentialManager(ctx, *credentialOpts), credentialOpts, workloadIdentityOpts)
-	return wiClients, nil
+	return wiClients, podLivenessSync, nil
+}
+
+// newPodLivenessStore returns the node-scoped pod store the credential cache
+// checks before a renewal, and the loop that syncs it, nil when wiClients'
+// loop already does. Building it makes no API call, so the credential endpoint
+// never waits on the API server: the store syncs beside the servers, and until
+// it has, the cache renews every entry as before.
+//
+// With workload identity on it is the workload identity pod store, so the node
+// runs one pod watch. Otherwise it is a store of its own over a node client.
+// Liveness is an optimisation, so every failure here fails open: it is logged,
+// no store is returned, and the cache renews as before.
+func newPodLivenessStore(ctx context.Context, credentialOpts handlers.EksCredentialHandlerOpts,
+	nodeKubeconfig string, wiClients *workloadIdentityClients) (podstore.Interface, runnable) {
+	log := logger.FromContext(ctx)
+	if credentialOpts.CredentialRenewal == 0 || credentialOpts.MaxCacheSize == 0 {
+		log.Warnf("--%s has no effect while --max-credential-retention-before-renewal or --max-cache-size is zero, "+
+			"since nothing is cached to renew", flagEnablePodLiveness)
+		return nil, nil
+	}
+	if wiClients != nil {
+		log.Infof("Pod liveness checks renewals against the workload identity pod store")
+		return wiClients.podStore, nil
+	}
+	clientset, err := newNodeClient(kube.NodeClientOpts{
+		KubeconfigPath: nodeKubeconfig,
+		Cfg:            credentialOpts.Cfg,
+		ClusterName:    credentialOpts.ClusterName,
+	})
+	if err != nil {
+		log.Warnf("Pod liveness is unavailable, renewals will not check it: building the node client: %v", err)
+		return nil, nil
+	}
+	store, err := podstore.New(ctx, clientset)
+	if err != nil {
+		log.Warnf("Pod liveness is unavailable, renewals will not check it: building the pod store: %v", err)
+		return nil, nil
+	}
+	return store, backgroundLoop{name: "pod-liveness-sync", run: func(ctx context.Context) {
+		syncPodLivenessStore(ctx, clientset, store)
+	}}
+}
+
+// syncPodLivenessStore resolves the node name and starts store, retrying the
+// name until ctx is cancelled. Until it finishes, the cache renews as before.
+func syncPodLivenessStore(ctx context.Context, clientset kubernetes.Interface, store *podstore.Store) {
+	log := logger.FromContext(ctx)
+	nodeName, err := kube.ResolveNodeNameWithRetry(ctx, clientset)
+	if err != nil {
+		// Only a cancelled ctx gets here: the retry never gives up on its own.
+		log.Warnf("Stopped resolving the node name, so renewals never check pod liveness: %v", err)
+		return
+	}
+	if err := store.Start(ctx, nodeName); err != nil && ctx.Err() == nil {
+		log.Errorf("Pod liveness is unavailable, renewals will not check it: %v", err)
+	}
 }
 
 // shareCredentialManager hands manager's retriever to every bind host's handler
@@ -307,6 +381,9 @@ func init() {
 	serverCmd.Flags().StringVar(&overrideEksAuthEndpoint, "endpoint", "", "Override for EKS auth endpoint")
 	serverCmd.Flags().BoolVar(&enableIMDSCredentials, "enable-imds-credentials", false,
 		"Enable consuming credentials from IMDS when available on the node")
+	serverCmd.Flags().BoolVar(&enablePodLiveness, flagEnablePodLiveness, false,
+		"Watch this node's pods and skip renewing (and promptly evict) credentials for pods that no longer exist. "+
+			"Requires the agent to run as the node identity. Off by default.")
 
 	serverCmd.Flags().BoolVar(&enableWorkloadIdentity, handlers.FlagEnableWorkloadIdentity, false,
 		"Enable serving SPIFFE workload identity on a Unix socket")

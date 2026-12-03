@@ -1005,7 +1005,7 @@ func TestBuildSharedCredentialManager_OnAndFailing_NamesTheOptOut(t *testing.T) 
 	credentialOpts := handlers.EksCredentialHandlerOpts{ClusterName: "test-cluster"}
 	workloadIdentityOpts := wiOpts
 
-	_, err := buildSharedCredentialManager(t.Context(), &credentialOpts, &workloadIdentityOpts)
+	_, _, err := buildSharedCredentialManager(t.Context(), &credentialOpts, &workloadIdentityOpts, false)
 
 	g.Expect(err).To(MatchError(ContainSubstring("no kubeconfig")))
 	g.Expect(err).To(MatchError(ContainSubstring("--" + handlers.FlagEnableWorkloadIdentity + "=false")))
