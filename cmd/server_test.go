@@ -183,7 +183,7 @@ func TestBuildSharedCredentialManager_Off_GivesTheCacheNoTokenSource(t *testing.
 	workloadIdentityOpts := wiOpts
 	workloadIdentityOpts.Enabled = false
 
-	clients, err := buildSharedCredentialManager(t.Context(), &credentialOpts, &workloadIdentityOpts)
+	clients, _, err := buildSharedCredentialManager(t.Context(), &credentialOpts, &workloadIdentityOpts, false)
 
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(clients).To(BeNil())
@@ -207,7 +207,7 @@ func TestBuildSharedCredentialManager_On_RefreshesWithTheTiersMinter(t *testing.
 	}
 	workloadIdentityOpts := wiOpts
 
-	clients, err := buildSharedCredentialManager(t.Context(), &credentialOpts, &workloadIdentityOpts)
+	clients, _, err := buildSharedCredentialManager(t.Context(), &credentialOpts, &workloadIdentityOpts, false)
 
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(builds.Load()).To(Equal(int32(1)))
