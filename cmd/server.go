@@ -24,18 +24,19 @@ import (
 )
 
 var (
-	serverPort              uint16
-	probePort               uint16
-	metricsAddress          string
-	metricsPort             uint16
-	bindHosts               []string
-	clusterName             string
-	overrideEksAuthEndpoint string
-	maxCredentialRenewal    time.Duration
-	maxCacheSize            int
-	refreshQps              int
-	rotateCredentials       bool
-	enableIMDSCredentials   bool
+	serverPort                      uint16
+	probePort                       uint16
+	metricsAddress                  string
+	metricsPort                     uint16
+	bindHosts                       []string
+	clusterName                     string
+	overrideEksAuthEndpoint         string
+	maxCredentialRenewal            time.Duration
+	maxRoleChainedCredentialRenewal time.Duration
+	maxCacheSize                    int
+	refreshQps                      int
+	rotateCredentials               bool
+	enableIMDSCredentials           bool
 
 	// Workload identity tunables. The values the workload identity path shares
 	// with the Pod Identity webhook, the CSI driver or EKS Auth are constants in
@@ -150,13 +151,14 @@ func createServers(ctx context.Context, cfg aws.Config) ([]runnable, error) {
 	}
 
 	credentialOpts := handlers.EksCredentialHandlerOpts{
-		Cfg:                cfg,
-		ClusterName:        clusterName,
-		CredentialRenewal:  maxCredentialRenewal,
-		MaxCacheSize:       maxCacheSize,
-		RefreshQPS:         refreshQps,
-		EndpointOverridden: overrideEksAuthEndpoint != "",
-		EnableIMDS:         enableIMDSCredentials,
+		Cfg:                          cfg,
+		ClusterName:                  clusterName,
+		CredentialRenewal:            maxCredentialRenewal,
+		RoleChainedCredentialRenewal: maxRoleChainedCredentialRenewal,
+		MaxCacheSize:                 maxCacheSize,
+		RefreshQPS:                   refreshQps,
+		EndpointOverridden:           overrideEksAuthEndpoint != "",
+		EnableIMDS:                   enableIMDSCredentials,
 	}
 	workloadIdentityOpts := newWorkloadIdentityServerOpts(cfg)
 	wiClients, err := buildSharedCredentialManager(ctx, &credentialOpts, &workloadIdentityOpts)
@@ -281,6 +283,19 @@ func overrideEndpointInCfg(log *logrus.Entry, cfg *aws.Config, endpoint string) 
 	})
 }
 
+const (
+	// roleChainedCredentialDuration is the lifetime EKS Auth vends role-chained
+	// (targetRoleArn) credentials with. STS caps a role-chained session at 1h,
+	// and EKS Auth requests 59m.
+	roleChainedCredentialDuration = 59 * time.Minute
+	// roleChainedRenewalMargin is how long before expiry the agent renews
+	// role-chained credentials by default. AWS SDKs start refreshing container
+	// credentials as early as 15m before they expire. Renewing by then hands
+	// their first refresh a credential with a new Expiration; renewing at expiry
+	// returns the same one, which they refetch on every call until it expires.
+	roleChainedRenewalMargin = 15 * time.Minute
+)
+
 func init() {
 	rootCmd.AddCommand(serverCmd)
 	// Read cluster name for CLI. This flag must be provided
@@ -297,6 +312,9 @@ func init() {
 	serverCmd.Flags().Uint16Var(&metricsPort, "metrics-port", 2705, "Metrics listening port")
 	serverCmd.Flags().DurationVar(&maxCredentialRenewal, "max-credential-retention-before-renewal", 3*time.Hour,
 		"Maximum amount of time that agent waits before renewing credentials. Set 0 to disable caching.")
+	serverCmd.Flags().DurationVar(&maxRoleChainedCredentialRenewal, "max-chained-credential-retention-before-renewal",
+		roleChainedCredentialDuration-roleChainedRenewalMargin,
+		"Maximum amount of time that agent waits before renewing credentials vended with at most 1h lifetime, such as role-chained (targetRoleArn) credentials. 0 uses --max-credential-retention-before-renewal.")
 	serverCmd.Flags().IntVar(&maxCacheSize, "max-cache-size", 2000,
 		"Maximum amount of unique credentials to cache. Set 0 to disable caching.")
 	serverCmd.Flags().IntVar(&refreshQps, "max-service-qps", 3,

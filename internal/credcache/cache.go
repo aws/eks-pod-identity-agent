@@ -127,6 +127,12 @@ type Opts struct {
 	// RenewalTtl is the longest an entry goes before a refresh:
 	// --max-credential-retention-before-renewal.
 	RenewalTtl time.Duration
+	// RoleChainedRenewalTtl, when positive, is the longest an entry whose
+	// credentials arrive with at most shortLivedThreshold remaining goes before
+	// a refresh: --max-chained-credential-retention-before-renewal. It lets
+	// role-chained (targetRoleArn) credentials, which EKS Auth vends for 59m,
+	// renew ahead of the SDK's refresh window without shortening long-lived ones.
+	RoleChainedRenewalTtl time.Duration
 	// MaxSize bounds the cache, in pods: --max-cache-size.
 	MaxSize int
 	// RefreshQPS bounds background refreshes per second, 3 when zero.
@@ -165,12 +171,13 @@ type Cache struct {
 	delegate    credentials.CredentialRetriever
 	refreshWith func(e *Entry) (credentials.CredentialRetriever, TokenSource)
 
-	maxSize          int
-	renewalTtl       time.Duration
-	minCredentialTtl time.Duration
-	retryInterval    time.Duration
-	maxRetryJitter   time.Duration
-	now              func() time.Time
+	maxSize               int
+	renewalTtl            time.Duration
+	roleChainedRenewalTtl time.Duration
+	minCredentialTtl      time.Duration
+	retryInterval         time.Duration
+	maxRetryJitter        time.Duration
+	now                   func() time.Time
 	// refreshLimiter slows down refreshes to avoid getting throttled in case
 	// there is some sort of backlog of creds waiting to be refreshed.
 	refreshLimiter *rate.Limiter
@@ -188,23 +195,28 @@ func New(opts Opts) *Cache {
 	if opts.RefreshQPS <= 0 {
 		opts.RefreshQPS = defaultRefreshQPS
 	}
-	if opts.RefreshQPS*int(opts.RenewalTtl.Seconds()) < opts.MaxSize/2 {
+	minRenewal := opts.RenewalTtl
+	if opts.RoleChainedRenewalTtl > 0 {
+		minRenewal = min(minRenewal, opts.RoleChainedRenewalTtl)
+	}
+	if opts.RefreshQPS*int(minRenewal.Seconds()) < opts.MaxSize/2 {
 		panic(fmt.Sprintf(
 			"Refresh QPS is too small (%d) or credentials renewal to small (%0.2fs) to keep up with cache's size (%d)",
-			opts.RefreshQPS, opts.RenewalTtl.Seconds(), opts.MaxSize))
+			opts.RefreshQPS, minRenewal.Seconds(), opts.MaxSize))
 	}
 	c := &Cache{
-		items:            expiring.NewLru[string, *Entry](opts.MaxSize, opts.RenewalTtl, opts.CleanupInterval),
-		forgotten:        expiring.NewLru[string, struct{}](opts.MaxSize, expiring.NoExpiration, 0),
-		delegate:         opts.Delegate,
-		refreshWith:      opts.RefreshWith,
-		maxSize:          opts.MaxSize,
-		renewalTtl:       opts.RenewalTtl,
-		minCredentialTtl: cmp.Or(opts.MinCredentialTtl, DefaultMinCredentialTtl),
-		retryInterval:    cmp.Or(opts.RetryInterval, defaultRetryInterval),
-		maxRetryJitter:   cmp.Or(opts.MaxRetryJitter, defaultMaxRetryJitter),
-		now:              opts.Now,
-		refreshLimiter:   rate.NewLimiter(rate.Limit(opts.RefreshQPS), opts.RefreshQPS),
+		items:                 expiring.NewLru[string, *Entry](opts.MaxSize, opts.RenewalTtl, opts.CleanupInterval),
+		forgotten:             expiring.NewLru[string, struct{}](opts.MaxSize, expiring.NoExpiration, 0),
+		delegate:              opts.Delegate,
+		refreshWith:           opts.RefreshWith,
+		maxSize:               opts.MaxSize,
+		renewalTtl:            opts.RenewalTtl,
+		roleChainedRenewalTtl: opts.RoleChainedRenewalTtl,
+		minCredentialTtl:      cmp.Or(opts.MinCredentialTtl, DefaultMinCredentialTtl),
+		retryInterval:         cmp.Or(opts.RetryInterval, defaultRetryInterval),
+		maxRetryJitter:        cmp.Or(opts.MaxRetryJitter, defaultMaxRetryJitter),
+		now:                   opts.Now,
+		refreshLimiter:        rate.NewLimiter(rate.Limit(opts.RefreshQPS), opts.RefreshQPS),
 	}
 	if c.now == nil {
 		c.now = time.Now
@@ -323,6 +335,11 @@ func (c *Cache) containsLocked(podUID string, e *Entry) (*Entry, bool) {
 	return current, ok && current.Credentials == e.Credentials
 }
 
+// shortLivedThreshold is the most time remaining that marks fetched credentials
+// as short-lived. EKS Auth vends role-chained (targetRoleArn) credentials for
+// 59m and same-account ones for 6h, so this separates the two.
+const shortLivedThreshold = time.Hour
+
 // ttls returns per-source refresh and eviction TTLs.
 func (c *Cache) ttls(source credentials.CredentialSource, credsDuration time.Duration) (refresh, eviction time.Duration) {
 	// IMDS credentials have static-stability guarantees. Even if expired, static-stability may
@@ -334,7 +351,13 @@ func (c *Cache) ttls(source credentials.CredentialSource, credsDuration time.Dur
 	if source == credentials.SourceIMDS {
 		return min(imdsRefreshInterval, c.renewalTtl), expiring.NoExpiration
 	}
-	return min(credsDuration, c.renewalTtl), credsDuration
+	renewal := c.renewalTtl
+	// Short-lived credentials renewed only at expiry hand SDKs the same
+	// Expiration throughout their refresh window, so they refetch on every call.
+	if c.roleChainedRenewalTtl > 0 && credsDuration <= shortLivedThreshold {
+		renewal = min(renewal, c.roleChainedRenewalTtl)
+	}
+	return min(credsDuration, renewal), credsDuration
 }
 
 // onRefresh is the sweep's refresh callback: renew e, drop it on an irrecoverable

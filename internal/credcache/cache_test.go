@@ -196,6 +196,42 @@ func TestCache_Ttls(t *testing.T) {
 		g.Expect(refresh).To(Equal(shortRenewal))
 		g.Expect(eviction).To(Equal(expiring.NoExpiration))
 	})
+
+	// --max-chained-credential-retention-before-renewal caps only credentials
+	// fetched with at most shortLivedThreshold remaining, such as role-chained
+	// (targetRoleArn) ones, and leaves long-lived and IMDS credentials alone.
+	t.Run("role-chained renewal caps only short-lived Auth Service creds", func(t *testing.T) {
+		cc := newTestCacheWith(Opts{RenewalTtl: 3 * time.Hour, RoleChainedRenewalTtl: 44 * time.Minute})
+		cases := []struct {
+			name         string
+			source       credentials.CredentialSource
+			credsDur     time.Duration
+			wantRefresh  time.Duration
+			wantEviction time.Duration
+		}{
+			{"role-chained 59m creds renew at role-chained ttl", credentials.SourceAuthService, 59 * time.Minute, 44 * time.Minute, 59 * time.Minute},
+			{"creds at threshold renew at role-chained ttl", credentials.SourceAuthService, shortLivedThreshold, 44 * time.Minute, shortLivedThreshold},
+			{"creds shorter than role-chained ttl renew at expiry", credentials.SourceAuthService, 30 * time.Minute, 30 * time.Minute, 30 * time.Minute},
+			{"creds just over threshold keep renewalTtl", credentials.SourceAuthService, shortLivedThreshold + time.Second, shortLivedThreshold + time.Second, shortLivedThreshold + time.Second},
+			{"same-account 6h creds keep renewalTtl", credentials.SourceAuthService, 6 * time.Hour, 3 * time.Hour, 6 * time.Hour},
+			{"IMDS creds unaffected", credentials.SourceIMDS, 59 * time.Minute, imdsRefreshInterval, expiring.NoExpiration},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				g := NewWithT(t)
+				refresh, eviction := cc.ttls(tc.source, tc.credsDur)
+				g.Expect(refresh).To(Equal(tc.wantRefresh))
+				g.Expect(eviction).To(Equal(tc.wantEviction))
+			})
+		}
+	})
+
+	t.Run("role-chained renewal off keeps renewal at expiry", func(t *testing.T) {
+		g := NewWithT(t)
+		refresh, eviction := c.ttls(credentials.SourceAuthService, 59*time.Minute)
+		g.Expect(refresh).To(Equal(59 * time.Minute))
+		g.Expect(eviction).To(Equal(59 * time.Minute))
+	})
 }
 
 // TestCache_Store_SchedulesRefreshAndEviction verifies an Auth Service entry
