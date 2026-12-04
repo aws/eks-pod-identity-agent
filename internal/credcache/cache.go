@@ -41,6 +41,14 @@ const (
 	// A new set of credentials are placed in IMDS every ~30 minutes, so IMDS
 	// creds should refresh as often.
 	imdsRefreshInterval = 30 * time.Minute
+
+	// renewalMargin is how long before expiry Auth Service credentials renew.
+	// AWS SDKs refresh container credentials from as early as 15m before they
+	// expire. Credentials renewed only at expiry, such as role-chained
+	// (targetRoleArn) ones, which last 59m, hand every one of those refreshes
+	// the same Expiration, so the SDK refetches on every call until they
+	// expire. Renewing by then hands its first refresh a new Expiration.
+	renewalMargin = 15 * time.Minute
 )
 
 // ErrForgotten is what Store returns, caching nothing, for a pod UID passed to
@@ -334,7 +342,17 @@ func (c *Cache) ttls(source credentials.CredentialSource, credsDuration time.Dur
 	if source == credentials.SourceIMDS {
 		return min(imdsRefreshInterval, c.renewalTtl), expiring.NoExpiration
 	}
-	return min(credsDuration, c.renewalTtl), credsDuration
+	return min(renewBefore(credsDuration), c.renewalTtl), credsDuration
+}
+
+// renewBefore returns how long credentials expiring in credsDuration go before
+// a refresh: renewalMargin before expiry, or at expiry, as before, for
+// credentials too short for the margin to leave them half their lifetime.
+func renewBefore(credsDuration time.Duration) time.Duration {
+	if credsDuration > 2*renewalMargin {
+		return credsDuration - renewalMargin
+	}
+	return credsDuration
 }
 
 // onRefresh is the sweep's refresh callback: renew e, drop it on an irrecoverable
