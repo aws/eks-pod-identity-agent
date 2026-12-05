@@ -35,13 +35,14 @@ type EksCredentialHandler struct {
 }
 
 type EksCredentialHandlerOpts struct {
-	Cfg                aws.Config
-	ClusterName        string
-	CredentialRenewal  time.Duration
-	MaxCacheSize       int
-	RefreshQPS         int
-	EndpointOverridden bool
-	EnableIMDS         bool
+	Cfg                          aws.Config
+	ClusterName                  string
+	CredentialRenewal            time.Duration
+	RoleChainedCredentialRenewal time.Duration
+	MaxCacheSize                 int
+	RefreshQPS                   int
+	EndpointOverridden           bool
+	EnableIMDS                   bool
 	// CredentialRetriever, when set, is used as is, so callers can share one
 	// cache, and every field but ClusterName is then ignored. When nil, the
 	// handler builds its own with NewCredentialManager.
@@ -136,6 +137,7 @@ func newCredentialManager(ctx context.Context, opts EksCredentialHandlerOpts, ca
 		cacheOpts.RefreshWith = session.RefreshWith(authSvc, opts.WorkloadIdentityTokens)
 	}
 	cacheOpts.RenewalTtl = opts.CredentialRenewal
+	cacheOpts.RoleChainedRenewalTtl = opts.RoleChainedCredentialRenewal
 	cacheOpts.MaxSize = opts.MaxCacheSize
 	cacheOpts.RefreshQPS = opts.RefreshQPS
 	manager.Cache = credcache.New(cacheOpts)
