@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/sirupsen/logrus"
@@ -101,23 +102,32 @@ func (s *service) storeMapping(m map[string]string) {
 
 func NewService(ctx context.Context, cfg aws.Config, optFns ...func(*imds.Options)) Iface {
 	// The IMDS SDK enforces a default 5-second timeout per operation. We tighten
-	// this to 1s total / 500ms socket connect to match eksauth's config. The client
-	// is rate-limited to 20 TPS to protect other critical processes on the instance
+	// this because IMDS is relatively low latency, and short requests let the agent
+	// retry failed requests before an application's credential request times out.
+	// The client is rate-limited to 20 TPS to protect other critical processes on the instance
 	// that call IMDS.
 	// https://pkg.go.dev/github.com/aws/aws-sdk-go-v2/feature/ec2/imds#Options
 	httpClient := &rateLimitedHTTPClient{
 		client: &http.Client{
 			Transport: &http.Transport{
 				DialContext: (&net.Dialer{
-					Timeout: 500 * time.Millisecond,
+					Timeout: 100 * time.Millisecond,
 				}).DialContext,
 			},
-			Timeout: 1000 * time.Millisecond,
+			Timeout: 200 * time.Millisecond,
 		},
 		limiter: rate.NewLimiter(imdsRateLimit, imdsRateLimit),
 	}
 	opts := append([]func(*imds.Options){func(o *imds.Options) {
 		o.HTTPClient = httpClient
+		// Skip the SDK's fixed 1s retry wait: a 401 from a stale token only needs one quick retry.
+		o.DisableDefaultMaxBackoff = true
+		o.Retryer = retry.NewStandard(func(so *retry.StandardOptions) {
+			so.MaxAttempts = 2
+			so.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) {
+				return 100 * time.Millisecond, nil
+			})
+		})
 	}}, optFns...)
 	s := &service{
 		imdsClient: imds.NewFromConfig(cfg, opts...),
