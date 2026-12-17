@@ -1,10 +1,15 @@
 package sts
 
 import (
-	"encoding/xml"
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
+	"github.com/aws/smithy-go"
+	. "github.com/onsi/gomega"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -15,134 +20,98 @@ const (
 	testRootPEM  = "-----BEGIN CERTIFICATE-----\nroot\n-----END CERTIFICATE-----\n"
 )
 
-// TestDecodeCertificateChain covers the shape of the chain field. STS confirmed on
-// 2026-10-02 that it is one block of PEM text holding the whole chain, as the API model
-// declares, and that the onboarding guide's Java sample, which iterates it as a list, is
-// out of date. So the case that matters is several certificates concatenated inside the
-// one element, which is what a chain with more than one issuer looks like.
-func TestDecodeCertificateChain(t *testing.T) {
-	tests := []struct {
-		name  string
-		chain string
-		want  []string
-	}{
-		{
-			name:  "one certificate",
-			chain: "<CertificateChain>" + testInterPEM + "</CertificateChain>",
-			want:  []string{testInterPEM},
-		},
-		{
-			name:  "several concatenated certificates, which a longer chain has",
-			chain: "<CertificateChain>" + testInterPEM + testRootPEM + "</CertificateChain>",
-			want:  []string{testInterPEM, testRootPEM},
-		},
-		{
-			// STS said a root should never sign leaves directly, so this should not
-			// happen. Decoding it is still better than refusing a usable certificate.
-			name:  "absent",
-			chain: "",
-			want:  nil,
-		},
+// certificateResponse is a GetCertificate response; empty fields are left out.
+func certificateResponse(leaf, chain, notBefore, notAfter, subject string) string {
+	element := func(name, value string) string {
+		if value == "" {
+			return ""
+		}
+		return "<" + name + ">" + value + "</" + name + ">"
 	}
+	return "<GetCertificateResponse><GetCertificateResult>" +
+		element("Certificate", leaf) + element("CertificateChain", chain) +
+		element("NotBefore", notBefore) + element("NotAfter", notAfter) + element("Subject", subject) +
+		"</GetCertificateResult></GetCertificateResponse>"
+}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			issued := decodeResponse(t, testLeafPEM, tc.chain,
-				"2026-09-29T12:00:00Z", "2026-09-29T18:00:00Z", "spiffe://example.aws/w")
+func getCertificate(t *testing.T, body string, req CertificateRequest) (*IssuedCertificate, *fakeSTS, error) {
+	t.Helper()
+	fake := newFakeSTS(t, http.StatusOK, body)
+	issued, err := newTestService(fake).GetCertificate(context.Background(), sessionCreds, req)
+	return issued, fake, err
+}
 
+func TestGetCertificate_SendsTheCSRSignedWithTheGivenCredentials(t *testing.T) {
+	_, fake, err := getCertificate(t,
+		certificateResponse(testLeafPEM, "", "2026-09-29T12:00:00Z", "2026-09-29T18:00:00Z", ""),
+		CertificateRequest{CertificateSigningRequestPEM: "csr", MaxDuration: 6 * time.Hour})
+	require.NoError(t, err)
+	expectSignedQuery(NewWithT(t), fake.only(t), "GetCertificate",
+		url.Values{"CertificateSigningRequest": {"csr"}, "MaxDurationSeconds": {"21600"}})
+}
+
+func TestGetCertificate_OmitsUnconfiguredDuration(t *testing.T) {
+	_, fake, err := getCertificate(t,
+		certificateResponse(testLeafPEM, "", "2026-09-29T12:00:00Z", "2026-09-29T18:00:00Z", ""),
+		CertificateRequest{CertificateSigningRequestPEM: "csr"})
+	require.NoError(t, err)
+	expectSignedQuery(NewWithT(t), fake.only(t), "GetCertificate", url.Values{"CertificateSigningRequest": {"csr"}})
+}
+
+// TestGetCertificate_DecodesTheChain covers the chain as one PEM block that may
+// hold several certificates.
+func TestGetCertificate_DecodesTheChain(t *testing.T) {
+	for name, chain := range map[string]string{
+		"one certificate": testInterPEM,
+		"several":         testInterPEM + testRootPEM,
+		"absent":          "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			issued, _, err := getCertificate(t,
+				certificateResponse(testLeafPEM, chain, "2026-09-29T12:00:00Z", "2026-09-29T18:00:00Z", "spiffe://example.aws/w"),
+				CertificateRequest{CertificateSigningRequestPEM: "csr"})
+			require.NoError(t, err)
 			assert.Equal(t, testLeafPEM, issued.CertificatePEM)
-			for _, want := range tc.want {
-				assert.Contains(t, issued.CertificateChainPEM, want)
-			}
-			if tc.want == nil {
-				assert.Empty(t, issued.CertificateChainPEM)
-			}
+			assert.Equal(t, chain, issued.CertificateChainPEM)
 		})
 	}
 }
 
-func TestDecodeResponseParsesTheIssuedWindow(t *testing.T) {
-	issued := decodeResponse(t, testLeafPEM, "", "2026-09-29T11:55:00Z", "2026-09-29T15:55:00Z", "spiffe://example.aws/w")
-
-	assert.Equal(t, time.Date(2026, 9, 29, 11, 55, 0, 0, time.UTC), issued.NotBefore)
+func TestGetCertificate_DecodesTheIssuedWindow(t *testing.T) {
+	issued, _, err := getCertificate(t,
+		certificateResponse(testLeafPEM, "", "2026-09-29T11:55:00.123Z", "2026-09-29T15:55:00Z", "spiffe://example.aws/w"),
+		CertificateRequest{CertificateSigningRequestPEM: "csr"})
+	require.NoError(t, err)
+	assert.Equal(t, time.Date(2026, 9, 29, 11, 55, 0, int(123*time.Millisecond), time.UTC), issued.NotBefore)
 	assert.Equal(t, time.Date(2026, 9, 29, 15, 55, 0, 0, time.UTC), issued.NotAfter)
 	assert.Equal(t, "spiffe://example.aws/w", issued.Subject)
-	assert.Equal(t, 4*time.Hour, issued.NotAfter.Sub(issued.NotBefore),
-		"the issued window is four hours even though six may have been requested")
 }
 
-func TestDecodeResponseAcceptsFractionalSeconds(t *testing.T) {
-	issued := decodeResponse(t, testLeafPEM, "", "2026-09-29T11:55:00.123Z", "2026-09-29T15:55:00Z", "")
-	assert.Equal(t, 123*time.Millisecond, time.Duration(issued.NotBefore.Nanosecond()))
-}
-
-// TestDecodeResponseRejectsWhatCannotBeScheduledFrom pins why these are errors
-// rather than zero values: the renewal schedule is derived from the timestamps, and
-// a zero NotAfter reads as long expired, which would drive a re-issuance loop
-// against the customer's certificate authority.
-func TestDecodeResponseRejectsWhatCannotBeScheduledFrom(t *testing.T) {
-	tests := []struct {
-		name                      string
-		leaf, notBefore, notAfter string
-		wantError                 string
+// TestGetCertificate_RejectsWhatCannotBeScheduledFrom: renewal is scheduled from
+// the window, so a missing or inverted one is an error, not a zero value.
+func TestGetCertificate_RejectsWhatCannotBeScheduledFrom(t *testing.T) {
+	for _, tc := range []struct {
+		name, leaf, notBefore, notAfter, wantError string
 	}{
-		{
-			name: "no certificate", leaf: "", notBefore: "2026-09-29T12:00:00Z", notAfter: "2026-09-29T18:00:00Z",
-			wantError: "no certificate",
-		},
-		{
-			name: "no NotBefore", leaf: testLeafPEM, notBefore: "", notAfter: "2026-09-29T18:00:00Z",
-			wantError: "no NotBefore",
-		},
-		{
-			name: "no NotAfter", leaf: testLeafPEM, notBefore: "2026-09-29T12:00:00Z", notAfter: "",
-			wantError: "no NotAfter",
-		},
-		{
-			name: "unparseable timestamp", leaf: testLeafPEM, notBefore: "not a timestamp", notAfter: "2026-09-29T18:00:00Z",
-			wantError: "parsing NotBefore",
-		},
-		{
-			name: "a window that ends before it starts", leaf: testLeafPEM, notBefore: "2026-09-29T18:00:00Z", notAfter: "2026-09-29T12:00:00Z",
-			wantError: "ends at or before it starts",
-		},
-		{
-			name: "a window with no duration", leaf: testLeafPEM, notBefore: "2026-09-29T12:00:00Z", notAfter: "2026-09-29T12:00:00Z",
-			wantError: "ends at or before it starts",
-		},
-	}
-
-	for _, tc := range tests {
+		{"no certificate", "", "2026-09-29T12:00:00Z", "2026-09-29T18:00:00Z", "no certificate"},
+		{"no NotBefore", testLeafPEM, "", "2026-09-29T18:00:00Z", "no NotBefore"},
+		{"no NotAfter", testLeafPEM, "2026-09-29T12:00:00Z", "", "no NotAfter"},
+		{"unparseable timestamp", testLeafPEM, "not a timestamp", "2026-09-29T18:00:00Z", ""},
+		{"inverted window", testLeafPEM, "2026-09-29T18:00:00Z", "2026-09-29T12:00:00Z", "ends at or before it starts"},
+		{"empty window", testLeafPEM, "2026-09-29T12:00:00Z", "2026-09-29T12:00:00Z", "ends at or before it starts"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var decoded getWorkloadIdentityCertificateResponse
-			body := "<GetWorkloadIdentityCertificateResponse><GetWorkloadIdentityCertificateResult>" +
-				"<Certificate>" + tc.leaf + "</Certificate>" +
-				"<NotBefore>" + tc.notBefore + "</NotBefore>" +
-				"<NotAfter>" + tc.notAfter + "</NotAfter>" +
-				"</GetWorkloadIdentityCertificateResult></GetWorkloadIdentityCertificateResponse>"
-			require.NoError(t, xml.Unmarshal([]byte(body), &decoded))
-
-			_, err := decoded.Result.toIssuedCertificate()
-			require.Error(t, err)
-			assert.ErrorContains(t, err, tc.wantError)
+			issued, _, err := getCertificate(t, certificateResponse(tc.leaf, "", tc.notBefore, tc.notAfter, ""),
+				CertificateRequest{CertificateSigningRequestPEM: "csr"})
+			assert.Nil(t, issued)
+			var operationErr *smithy.OperationError
+			require.True(t, errors.As(err, &operationErr), "%v", err)
+			assert.Equal(t, "GetCertificate", operationErr.Operation())
+			if tc.wantError != "" {
+				var deserializationErr *smithy.DeserializationError
+				require.True(t, errors.As(err, &deserializationErr), "%v", err)
+				assert.ErrorContains(t, err, tc.wantError)
+			}
 		})
 	}
-}
-
-// decodeResponse unmarshals one awsQuery response body and converts it.
-func decodeResponse(t *testing.T, leaf, chainXML, notBefore, notAfter, subject string) *IssuedCertificate {
-	t.Helper()
-	body := "<GetWorkloadIdentityCertificateResponse><GetWorkloadIdentityCertificateResult>" +
-		"<Certificate>" + leaf + "</Certificate>" +
-		chainXML +
-		"<NotBefore>" + notBefore + "</NotBefore>" +
-		"<NotAfter>" + notAfter + "</NotAfter>" +
-		"<Subject>" + subject + "</Subject>" +
-		"</GetWorkloadIdentityCertificateResult></GetWorkloadIdentityCertificateResponse>"
-
-	var decoded getWorkloadIdentityCertificateResponse
-	require.NoError(t, xml.Unmarshal([]byte(body), &decoded))
-	issued, err := decoded.Result.toIssuedCertificate()
-	require.NoError(t, err)
-	return issued
 }

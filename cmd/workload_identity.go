@@ -31,7 +31,7 @@ import (
 )
 
 // SVID lifetimes and renewal timing. The lifetimes are the most STS issues:
-// sts:GetWorkloadIdentityCertificate accepts up to 12h and sts:GetWebIdentityToken
+// sts:GetCertificate accepts up to 12h and sts:GetWebIdentityToken
 // up to 1h. Renewal starts halfway through the issued lifetime, spread by jitter
 // so the pods on a node don't all renew at once.
 const (

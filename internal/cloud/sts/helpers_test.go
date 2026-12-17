@@ -30,8 +30,6 @@ import (
 const (
 	sessionAccessKeyID = "AKIDWORKLOADSESSION"
 	sessionToken       = "workload-session-token"
-	// signingDate is when pinnedService signs, as X-Amz-Date renders it.
-	signingDate = "20261001T110000Z"
 )
 
 // sessionCreds stands in for the workload session's credentials each call is
@@ -111,17 +109,13 @@ func agentConfig(endpoint string) aws.Config {
 	return aws.Config{Region: "us-west-2", BaseEndpoint: aws.String(endpoint)}
 }
 
-// pinnedService is a client of the fake whose clock reads signingDate, set in a
-// zone other than UTC so a signer that forgets to convert is caught.
-func pinnedService(f *fakeSTS) *service {
-	svc := NewService(agentConfig(f.server.URL)).(*service)
-	svc.now = func() time.Time { return time.Date(2026, 10, 1, 4, 0, 0, 0, time.FixedZone("PDT", -7*3600)) }
-	return svc
+// newTestService is a client of the fake.
+func newTestService(f *fakeSTS) *service {
+	return NewService(agentConfig(f.server.URL)).(*service)
 }
 
 // expectSignedQuery asserts req is the awsQuery POST for operation carrying
-// exactly params, SigV4-signed with sessionCreds for STS in us-west-2 at
-// signingDate. Every operation's test calls it on its own request.
+// exactly params, SigV4-signed with sessionCreds for STS in us-west-2.
 func expectSignedQuery(g Gomega, req recordedRequest, operation string, params url.Values) {
 	g.Expect(req.method).To(Equal(http.MethodPost))
 	g.Expect(req.header.Get("Content-Type")).To(HavePrefix("application/x-www-form-urlencoded"))
@@ -135,7 +129,6 @@ func expectSignedQuery(g Gomega, req recordedRequest, operation string, params u
 	g.Expect(authorization).To(HavePrefix("AWS4-HMAC-SHA256 "))
 	g.Expect(authorization).To(MatchRegexp(`Credential=` + sessionAccessKeyID + `/\d{8}/us-west-2/sts/aws4_request`))
 	g.Expect(req.header.Get("X-Amz-Security-Token")).To(Equal(sessionToken))
-	g.Expect(req.header.Get("X-Amz-Date")).To(Equal(signingDate))
 	g.Expect(req.header.Get("X-Amz-Content-Sha256")).To(BeEmpty(), "STS signs the payload hash without sending it")
 	g.Expect(verifySignature(req, sessionCreds, "us-west-2")).To(Succeed())
 }

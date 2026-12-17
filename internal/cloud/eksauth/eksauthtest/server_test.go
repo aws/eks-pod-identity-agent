@@ -158,7 +158,7 @@ func TestServer_SetSessionControlsEveryMember(t *testing.T) {
 	g.Expect(metadata.ProviderArn()).To(Equal(session.ProviderArn))
 }
 
-func TestServer_SendsTheUnmodelledMemberOnlyWhenSet(t *testing.T) {
+func TestServer_SendsTheProviderArnOnlyWhenSet(t *testing.T) {
 	g := NewWithT(t)
 	fake := New(t)
 	expiration := time.Unix(1790000000, 250*int64(time.Millisecond))

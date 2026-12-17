@@ -21,9 +21,9 @@ func tokenResponse(token, expiration string) string {
 		"</Expiration></GetWebIdentityTokenResult></GetWebIdentityTokenResponse>"
 }
 
-func TestGetWebIdentityTokenUsesSharedTransportAndWorkloadCredentials(t *testing.T) {
+func TestGetWebIdentityTokenSendsTheRequestSignedWithTheGivenCredentials(t *testing.T) {
 	f := newFakeSTS(t, http.StatusOK, tokenResponse("header.payload.signature", "2026-10-01T12:00:00Z"))
-	svc := pinnedService(f)
+	svc := newTestService(f)
 	got, err := svc.GetWebIdentityToken(context.Background(), sessionCreds, WebIdentityTokenRequest{
 		Audiences: []string{"payments.example", "ledger.example"}, Duration: time.Hour, TokenType: TokenTypeJWTSVID,
 	})
@@ -38,7 +38,7 @@ func TestGetWebIdentityTokenUsesSharedTransportAndWorkloadCredentials(t *testing
 
 func TestGetWebIdentityTokenOmitsUnconfiguredDuration(t *testing.T) {
 	f := newFakeSTS(t, http.StatusOK, tokenResponse("token", "2026-10-01T12:00:00Z"))
-	_, err := pinnedService(f).GetWebIdentityToken(context.Background(), sessionCreds, WebIdentityTokenRequest{
+	_, err := newTestService(f).GetWebIdentityToken(context.Background(), sessionCreds, WebIdentityTokenRequest{
 		Audiences: []string{"payments.example"}, TokenType: TokenTypeJWTSVID,
 	})
 	require.NoError(t, err)
@@ -64,7 +64,7 @@ func TestGetWebIdentityTokenRejectsInvalidRequestsBeforeCallingSTS(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeSTS(t, http.StatusOK, "")
-			_, err := pinnedService(f).GetWebIdentityToken(context.Background(), sessionCreds, req)
+			_, err := newTestService(f).GetWebIdentityToken(context.Background(), sessionCreds, req)
 			require.Error(t, err)
 			require.Zero(t, f.requestCount())
 		})
@@ -80,14 +80,12 @@ func TestGetWebIdentityTokenRejectsMissingMaterial(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeSTS(t, http.StatusOK, body)
-			_, err := pinnedService(f).GetWebIdentityToken(context.Background(), sessionCreds, WebIdentityTokenRequest{
+			_, err := newTestService(f).GetWebIdentityToken(context.Background(), sessionCreds, WebIdentityTokenRequest{
 				Audiences: []string{"aud"}, TokenType: TokenTypeJWTSVID,
 			})
 			var operationErr *smithy.OperationError
-			var decodeErr *smithy.DeserializationError
 			require.ErrorAs(t, err, &operationErr)
 			require.Equal(t, operationGetWebIdentityToken, operationErr.OperationName)
-			require.ErrorAs(t, err, &decodeErr)
 		})
 	}
 }
@@ -107,7 +105,7 @@ func TestGetWebIdentityTokenPreservesAPIErrorsWithoutRetrying(t *testing.T) {
 		t.Run(tc.code, func(t *testing.T) {
 			f := newFakeSTS(t, tc.status,
 				"<ErrorResponse><Error><Code>"+tc.code+"</Code><Message>request refused</Message></Error></ErrorResponse>")
-			_, err := pinnedService(f).GetWebIdentityToken(context.Background(), sessionCreds, WebIdentityTokenRequest{
+			_, err := newTestService(f).GetWebIdentityToken(context.Background(), sessionCreds, WebIdentityTokenRequest{
 				Audiences: []string{"aud"}, TokenType: TokenTypeJWTSVID,
 			})
 			var apiErr smithy.APIError
@@ -126,7 +124,7 @@ func TestGetWebIdentityTokenAcceptsAudienceLimits(t *testing.T) {
 		expected.Set("Audience.member."+strconv.Itoa(i+1), audiences[i])
 	}
 	f := newFakeSTS(t, http.StatusOK, tokenResponse("token", "2026-10-01T12:00:00Z"))
-	_, err := pinnedService(f).GetWebIdentityToken(context.Background(), sessionCreds, WebIdentityTokenRequest{
+	_, err := newTestService(f).GetWebIdentityToken(context.Background(), sessionCreds, WebIdentityTokenRequest{
 		Audiences: audiences, TokenType: TokenTypeJWTSVID,
 	})
 	require.NoError(t, err)

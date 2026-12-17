@@ -2,50 +2,31 @@ package sts
 
 import (
 	"context"
-	"encoding/xml"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/protocol/query"
+	awssts "github.com/aws/aws-sdk-go-v2/service/sts"
 )
-
-// operationGetTrustBundles is the operation's awsQuery Action.
-const operationGetTrustBundles = "GetTrustBundles"
 
 // TrustBundle is one entry of a GetTrustBundles response.
 type TrustBundle struct {
 	// TrustDomain is the SPIFFE trust domain the entry is for.
 	TrustDomain string
-	// Bundle is the domain's SPIFFE bundle document, an RFC 7517 JWK Set. It is
-	// opaque here; the bundle tier parses it.
+	// Bundle is the domain's SPIFFE bundle, a JWK Set, left unparsed.
 	Bundle string
 }
 
 func (s *service) GetTrustBundles(ctx context.Context, creds aws.Credentials, providerArn string) ([]TrustBundle, error) {
-	var decoded getTrustBundlesResponse
-	err := s.invoke(ctx, creds, operationGetTrustBundles, reuseConnection, func(input *query.Object) {
-		input.Key("ProviderArn").String(providerArn)
-	}, &decoded)
+	if !creds.HasKeys() {
+		return nil, errNoCredentials
+	}
+	out, err := s.client.GetTrustBundles(ctx, &awssts.GetTrustBundlesInput{ProviderArn: aws.String(providerArn)},
+		callOptions(creds))
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]TrustBundle, 0, len(decoded.Result.TrustBundles.Members))
-	for _, member := range decoded.Result.TrustBundles.Members {
-		entries = append(entries, TrustBundle(member))
+	entries := make([]TrustBundle, 0, len(out.TrustBundles))
+	for _, entry := range out.TrustBundles {
+		entries = append(entries, TrustBundle{TrustDomain: aws.ToString(entry.TrustDomain), Bundle: aws.ToString(entry.Bundle)})
 	}
 	return entries, nil
-}
-
-// getTrustBundlesResponse is the awsQuery response shape of GetTrustBundles. A
-// list is a sequence of member elements under the list's own element, and the
-// output structure sits under the operation's Result element.
-type getTrustBundlesResponse struct {
-	XMLName xml.Name `xml:"GetTrustBundlesResponse"`
-	Result  struct {
-		TrustBundles struct {
-			Members []struct {
-				TrustDomain string `xml:"TrustDomain"`
-				Bundle      string `xml:"Bundle"`
-			} `xml:"member"`
-		} `xml:"TrustBundles"`
-	} `xml:"GetTrustBundlesResult"`
 }

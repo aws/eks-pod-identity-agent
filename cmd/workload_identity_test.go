@@ -220,7 +220,7 @@ func (f *wiCountingFetcher) GetTrustBundles(context.Context, aws.Credentials, st
 	return nil, errors.New("wiCountingFetcher serves no trust bundles")
 }
 
-func (f *wiCountingFetcher) GetWorkloadIdentityCertificate(context.Context, aws.Credentials, sts.CertificateRequest) (*sts.IssuedCertificate, error) {
+func (f *wiCountingFetcher) GetCertificate(context.Context, aws.Credentials, sts.CertificateRequest) (*sts.IssuedCertificate, error) {
 	f.calls.Add(1)
 	return nil, errors.New("wiCountingFetcher issues no certificates")
 }

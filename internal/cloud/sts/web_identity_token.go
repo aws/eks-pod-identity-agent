@@ -2,15 +2,15 @@ package sts
 
 import (
 	"context"
-	"encoding/xml"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/protocol/query"
 	awssts "github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/aws-sdk-go-v2/service/sts/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -20,11 +20,7 @@ const (
 	maxWebIdentityTokenDuration       = time.Hour
 	MaxWebIdentityTokenAudiences      = 10
 	MaxWebIdentityTokenAudienceLength = 1000
-	// signingAlgorithm is the algorithm STS signs the JWT-SVID with. The member
-	// is required, and STS accepts RS256 (RSA with SHA-256) or ES384 (ECDSA on
-	// P-384 with SHA-384). RS256 has the broadest verifier support, and a
-	// consumer takes the key from the trust bundle either way, so the choice is
-	// not visible to a workload.
+	// signingAlgorithm is RS256, which has the broadest verifier support.
 	signingAlgorithm = "RS256"
 )
 
@@ -55,26 +51,28 @@ func (s *service) GetWebIdentityToken(ctx context.Context, creds aws.Credentials
 		return nil, fmt.Errorf("STS GetWebIdentityToken duration %s must be whole seconds between %s and %s",
 			req.Duration, minWebIdentityTokenDuration, maxWebIdentityTokenDuration)
 	}
+	if !creds.HasKeys() {
+		return nil, errNoCredentials
+	}
 
-	var decoded getWebIdentityTokenResponse
-	err := s.invoke(ctx, creds, operationGetWebIdentityToken, reuseConnection, func(input *query.Object) {
-		audiences := input.Key("Audience").Array("member")
-		for _, audience := range req.Audiences {
-			audiences.Value().String(audience)
-		}
-		input.Key("TokenType").String(string(req.TokenType))
-		input.Key("SigningAlgorithm").String(signingAlgorithm)
-		if req.Duration > 0 {
-			input.Key("DurationSeconds").Integer(int32(req.Duration.Seconds()))
-		}
-	}, &decoded)
+	input := &awssts.GetWebIdentityTokenInput{
+		Audience:         req.Audiences,
+		TokenType:        types.WebIdentityTokenTypeType(req.TokenType),
+		SigningAlgorithm: aws.String(signingAlgorithm),
+	}
+	if req.Duration > 0 {
+		input.DurationSeconds = aws.Int32(int32(req.Duration.Seconds()))
+	}
+	out, err := s.client.GetWebIdentityToken(ctx, input, callOptions(creds))
 	if err != nil {
 		return nil, err
 	}
-	result := decoded.Result
-	expiration, err := parseTimestamp("Expiration", result.Expiration)
-	if err == nil && result.Token == "" {
-		err = fmt.Errorf("the response carries no web identity token")
+
+	switch {
+	case aws.ToString(out.WebIdentityToken) == "":
+		err = errors.New("the response carries no web identity token")
+	case out.Expiration == nil:
+		err = errors.New("the response carries no Expiration")
 	}
 	if err != nil {
 		return nil, &smithy.OperationError{
@@ -82,7 +80,7 @@ func (s *service) GetWebIdentityToken(ctx context.Context, creds aws.Credentials
 			Err: &smithy.DeserializationError{Err: err},
 		}
 	}
-	return &IssuedWebIdentityToken{Token: result.Token, Expiration: expiration}, nil
+	return &IssuedWebIdentityToken{Token: aws.ToString(out.WebIdentityToken), Expiration: out.Expiration.UTC()}, nil
 }
 
 // ValidateWebIdentityTokenAudiences checks the GetWebIdentityToken audience limits.
@@ -98,12 +96,4 @@ func ValidateWebIdentityTokenAudiences(audiences []string) error {
 		}
 	}
 	return nil
-}
-
-type getWebIdentityTokenResponse struct {
-	XMLName xml.Name `xml:"GetWebIdentityTokenResponse"`
-	Result  struct {
-		Token      string `xml:"WebIdentityToken"`
-		Expiration string `xml:"Expiration"`
-	} `xml:"GetWebIdentityTokenResult"`
 }
