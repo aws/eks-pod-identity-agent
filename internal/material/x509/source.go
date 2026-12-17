@@ -78,7 +78,7 @@ const (
 // it. It is declared here, narrowly, so tests can supply a stand-in without building
 // a real STS client.
 type Issuer interface {
-	GetWorkloadIdentityCertificate(ctx context.Context, creds aws.Credentials, req sts.CertificateRequest) (*sts.IssuedCertificate, error)
+	GetCertificate(ctx context.Context, creds aws.Credentials, req sts.CertificateRequest) (*sts.IssuedCertificate, error)
 }
 
 // Opts configures the tier. Issuer, SessionProvider, Notifier, PodStore and MaxCacheSize
@@ -360,7 +360,7 @@ func (s *Source) issue(ctx context.Context, w *workloadidentity.Workload) (*x509
 	// are now, and the certificate has its own life. Capping to the credentials would put
 	// every certificate under an hour and multiply signing operations by about six. Do not
 	// add a cap here.
-	issued, err := s.issuer.GetWorkloadIdentityCertificate(ctx, session.Credentials, sts.CertificateRequest{
+	issued, err := s.issuer.GetCertificate(ctx, session.Credentials, sts.CertificateRequest{
 		CertificateSigningRequestPEM: csr,
 		MaxDuration:                  s.duration,
 	})

@@ -35,7 +35,7 @@ func TestGetTrustBundles_SendsTheProviderArnSignedWithTheGivenCredentials(t *tes
 	g := NewWithT(t)
 	fake := newFakeSTS(t, http.StatusOK, twoBundlesResponse)
 
-	_, err := pinnedService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
+	_, err := newTestService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
 
 	g.Expect(err).ToNot(HaveOccurred())
 	expectSignedQuery(g, fake.only(t), "GetTrustBundles", url.Values{"ProviderArn": {testProviderArn}})
@@ -45,7 +45,7 @@ func TestGetTrustBundles_DecodesEveryEntryInResponseOrder(t *testing.T) {
 	g := NewWithT(t)
 	fake := newFakeSTS(t, http.StatusOK, twoBundlesResponse)
 
-	entries, err := pinnedService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
+	entries, err := newTestService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
 
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(entries).To(Equal([]TrustBundle{
@@ -58,7 +58,7 @@ func TestGetTrustBundles_EmptyList_DecodesToNoEntries(t *testing.T) {
 	g := NewWithT(t)
 	fake := newFakeSTS(t, http.StatusOK, `<GetTrustBundlesResponse><GetTrustBundlesResult><TrustBundles/></GetTrustBundlesResult></GetTrustBundlesResponse>`)
 
-	entries, err := pinnedService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
+	entries, err := newTestService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
 
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(entries).To(BeEmpty())
@@ -68,7 +68,7 @@ func TestGetTrustBundles_AnotherOperationsResponse_IsADeserializationError(t *te
 	g := NewWithT(t)
 	fake := newFakeSTS(t, http.StatusOK, testOperationOK)
 
-	entries, err := pinnedService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
+	entries, err := newTestService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
 
 	g.Expect(entries).To(BeNil())
 	var deserializationErr *smithy.DeserializationError
@@ -79,7 +79,7 @@ func TestGetTrustBundles_Error_NamesTheOperationAndCarriesTheCode(t *testing.T) 
 	g := NewWithT(t)
 	fake := newFakeSTS(t, http.StatusNotFound, `<ErrorResponse><Error><Type>Sender</Type><Code>ResourceNotFoundException</Code><Message>provider not found</Message></Error><RequestId>req-404</RequestId></ErrorResponse>`)
 
-	entries, err := pinnedService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
+	entries, err := newTestService(fake).GetTrustBundles(context.Background(), sessionCreds, testProviderArn)
 
 	g.Expect(entries).To(BeNil())
 	var operationErr *smithy.OperationError

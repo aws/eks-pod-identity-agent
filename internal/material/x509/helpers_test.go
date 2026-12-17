@@ -145,7 +145,7 @@ type fakeIssuer struct {
 	block chan struct{}
 }
 
-func (f *fakeIssuer) GetWorkloadIdentityCertificate(ctx context.Context, creds aws.Credentials, req sts.CertificateRequest) (*sts.IssuedCertificate, error) {
+func (f *fakeIssuer) GetCertificate(ctx context.Context, creds aws.Credentials, req sts.CertificateRequest) (*sts.IssuedCertificate, error) {
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
 	f.creds = append(f.creds, creds)

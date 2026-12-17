@@ -169,7 +169,7 @@ func (*wiIssuingSTS) GetTrustBundles(context.Context, aws.Credentials, string) (
 	return nil, errors.New("wiIssuingSTS serves no trust bundles")
 }
 
-func (s *wiIssuingSTS) GetWorkloadIdentityCertificate(_ context.Context, _ aws.Credentials,
+func (s *wiIssuingSTS) GetCertificate(_ context.Context, _ aws.Credentials,
 	req sts.CertificateRequest) (*sts.IssuedCertificate, error) {
 	s.certificates.Add(1)
 	block, _ := pem.Decode([]byte(req.CertificateSigningRequestPEM))
