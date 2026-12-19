@@ -15,10 +15,12 @@ import (
 	imdscloud "go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/imds"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/credcache"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/credsretriever"
+	"go.amzn.com/eks/eks-pod-identity-agent/internal/kube"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/middleware/logger"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/session"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/validation"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/credentials"
+	"k8s.io/client-go/kubernetes"
 
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/errors"
 )
@@ -42,6 +44,12 @@ type EksCredentialHandlerOpts struct {
 	RefreshQPS         int
 	EndpointOverridden bool
 	EnableIMDS         bool
+	// NodeKubeconfig is the kubeconfig the token validator reaches the API server
+	// with, as the node, when the agent isn't running in a pod, such as the
+	// systemd unit on EKS Auto Mode. In a pod the validator keeps the agent's
+	// ServiceAccount. Empty leaves an agent outside a pod without local
+	// validation.
+	NodeKubeconfig string
 	// CredentialRetriever, when set, is used as is, so callers can share one
 	// cache, and every field but ClusterName is then ignored. When nil, the
 	// handler builds its own with NewCredentialManager.
@@ -102,12 +110,9 @@ func NewCredentialManager(ctx context.Context, opts EksCredentialHandlerOpts) Cr
 
 	var authSvc credentials.CredentialRetriever = credentialsRetriever
 
-	tv, err := validation.NewTokenValidator(ctx)
+	tv, err := validation.NewTokenValidator(ctx, tokenValidatorOpts(opts))
 	if err != nil {
 		log.Infof("failed to initialize token validator: %v", err)
-	}
-	if tv != nil {
-		tv.EndpointOverridden = opts.EndpointOverridden
 	}
 
 	return newCredentialManager(ctx, opts, credcache.Opts{}, credentialsRetriever, authSvc, tv)
@@ -143,12 +148,30 @@ func newCredentialManager(ctx context.Context, opts EksCredentialHandlerOpts, ca
 		Cache:                 manager.Cache,
 		Delegate:              general,
 		AuthoritativeDelegate: authSvc,
+		TokenValidatorOpts:    tokenValidatorOpts(opts),
 	}
 	if tv != nil {
 		retrieverOpts.TokenValidator = tv
 	}
 	manager.Retriever = credsretriever.NewCachedCredentialRetriever(retrieverOpts)
 	return manager
+}
+
+// tokenValidatorOpts returns the options the token validator is built with. A
+// NodeClient is set only with opts.NodeKubeconfig, and builds the same node
+// client workload identity uses.
+func tokenValidatorOpts(opts EksCredentialHandlerOpts) validation.TokenValidatorOpts {
+	tvOpts := validation.TokenValidatorOpts{EndpointOverridden: opts.EndpointOverridden}
+	if opts.NodeKubeconfig != "" {
+		tvOpts.NodeClient = func() (kubernetes.Interface, error) {
+			return kube.NewNodeClient(kube.NodeClientOpts{
+				KubeconfigPath: opts.NodeKubeconfig,
+				Cfg:            opts.Cfg,
+				ClusterName:    opts.ClusterName,
+			})
+		}
+	}
+	return tvOpts
 }
 
 // buildCredentialRetriever returns a [imds, eksauth] chained retriever when

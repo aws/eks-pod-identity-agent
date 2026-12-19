@@ -10,6 +10,7 @@ import (
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/middleware/logger"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/credentials"
 	pkgerrors "go.amzn.com/eks/eks-pod-identity-agent/pkg/errors"
+	"k8s.io/client-go/kubernetes"
 )
 
 // jwksProvider abstracts fetching a JWK set, allowing the API client to be
@@ -31,12 +32,23 @@ type TokenValidator struct {
 	EndpointOverridden bool   // skip audience validation when endpoint is overridden
 }
 
-func NewTokenValidator(ctx context.Context) (*TokenValidator, error) {
-	ac, err := newApiserverClient()
+// TokenValidatorOpts configures NewTokenValidator.
+type TokenValidatorOpts struct {
+	// NodeClient builds the client the validator uses when the agent isn't
+	// running in a pod, such as the systemd unit on EKS Auto Mode. It
+	// authenticates as the node, so the node identity must be allowed to GET
+	// /openid/v1/jwks. Nil leaves such an agent without local validation.
+	NodeClient func() (kubernetes.Interface, error)
+	// EndpointOverridden skips audience validation, as on TokenValidator.
+	EndpointOverridden bool
+}
+
+func NewTokenValidator(ctx context.Context, opts TokenValidatorOpts) (*TokenValidator, error) {
+	ac, err := newApiserverClient(opts.NodeClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize apiserver client: %w", err)
 	}
-	tv := &TokenValidator{jwksSource: ac, jwkCachePath: defaultJWKCachePath}
+	tv := &TokenValidator{jwksSource: ac, jwkCachePath: defaultJWKCachePath, EndpointOverridden: opts.EndpointOverridden}
 	tv.keys.Store(make(keyCache))
 
 	go func() {

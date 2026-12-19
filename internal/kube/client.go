@@ -16,10 +16,11 @@
 // token is aws-iam-authenticator's own, and the agent image ships no exec plugin,
 // so it never runs one.
 //
-// internal/validation/apiserver_client.go still builds its own client from
-// rest.InClusterConfig() (the agent's ServiceAccount) for JWKS fetching, which
-// does not require the node identity. Whether that path also moves onto the node
-// credential is a deliberate decision, not something to fold in by accident.
+// internal/validation/apiserver_client.go builds its own client for JWKS
+// fetching. In a pod that is rest.InClusterConfig() (the agent's ServiceAccount),
+// which does not require the node identity. Only outside a pod, such as the
+// systemd unit on EKS Auto Mode, where there is no ServiceAccount, does it use a
+// client built here, so there the node identity must be allowed to read the JWKS.
 package kube
 
 import (

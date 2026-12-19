@@ -157,6 +157,7 @@ func createServers(ctx context.Context, cfg aws.Config) ([]runnable, error) {
 		RefreshQPS:         refreshQps,
 		EndpointOverridden: overrideEksAuthEndpoint != "",
 		EnableIMDS:         enableIMDSCredentials,
+		NodeKubeconfig:     nodeKubeconfig,
 	}
 	workloadIdentityOpts := newWorkloadIdentityServerOpts(cfg)
 	wiClients, err := buildSharedCredentialManager(ctx, &credentialOpts, &workloadIdentityOpts)
@@ -311,7 +312,7 @@ func init() {
 	serverCmd.Flags().BoolVar(&enableWorkloadIdentity, handlers.FlagEnableWorkloadIdentity, false,
 		"Enable serving SPIFFE workload identity on a Unix socket")
 	serverCmd.Flags().StringVar(&nodeKubeconfig, handlers.FlagNodeKubeconfig, "",
-		"Kubeconfig workload identity reaches the API server with. Empty uses the in-cluster API server and CA, and the agent authenticates as the node with an IAM token signed from its AWS credentials. A kubeconfig whose user runs an exec plugin gets the same IAM token in place of the plugin; any other user (client certificate, token) is used as is, so it must be the node")
+		"Kubeconfig workload identity reaches the API server with, and local token validation too when the agent isn't running in a pod. Empty uses the in-cluster API server and CA, and the agent authenticates as the node with an IAM token signed from its AWS credentials. A kubeconfig whose user runs an exec plugin gets the same IAM token in place of the plugin; any other user (client certificate, token) is used as is, so it must be the node")
 
 	serverCmd.Flags().BoolVar(&peerPidfd, handlers.FlagPeerPidfd, true,
 		"Pin workload identity callers by SO_PEERPIDFD on kernels that have it (Linux 6.5+). Off, or on an older kernel, callers are pinned through their /proc handle")

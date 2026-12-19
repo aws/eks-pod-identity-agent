@@ -3,6 +3,7 @@ package validation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
 	_ "go.amzn.com/eks/eks-pod-identity-agent/internal/test"
@@ -257,6 +259,90 @@ func TestFetchPublicKeysWithFallback(t *testing.T) {
 			} else {
 				g.Expect(err).ToNot(HaveOccurred())
 				g.Expect(jwks.Keys).To(HaveLen(tc.wantKeys))
+			}
+		})
+	}
+}
+
+// TestNewApiserverClient verifies the validator keeps the agent's ServiceAccount
+// in a pod and uses the node client only outside one, such as on EKS Auto Mode.
+func TestNewApiserverClient(t *testing.T) {
+	nodeClientset := fake.NewClientset()
+	inClusterErr := errors.New("token file missing")
+
+	tests := []struct {
+		name           string
+		inPod          bool
+		inClusterErr   error
+		nodeClient     func() (kubernetes.Interface, error)
+		wantErr        bool
+		wantNodeClient bool
+	}{
+		{
+			name:  "in a pod uses the in-cluster config",
+			inPod: true,
+			nodeClient: func() (kubernetes.Interface, error) {
+				return nil, errors.New("node client must not be built in a pod")
+			},
+		},
+		{
+			name:         "in a pod with a broken in-cluster config fails without the node client",
+			inPod:        true,
+			inClusterErr: inClusterErr,
+			nodeClient: func() (kubernetes.Interface, error) {
+				return nodeClientset, nil
+			},
+			wantErr: true,
+		},
+		{
+			name: "outside a pod uses the node client",
+			nodeClient: func() (kubernetes.Interface, error) {
+				return nodeClientset, nil
+			},
+			wantNodeClient: true,
+		},
+		{
+			name: "outside a pod fails when the node client can't be built",
+			nodeClient: func() (kubernetes.Interface, error) {
+				return nil, errors.New("bad kubeconfig")
+			},
+			wantErr: true,
+		},
+		{
+			name:    "outside a pod without a node client fails",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			if tc.inPod {
+				t.Setenv("KUBERNETES_SERVICE_HOST", "10.100.0.1")
+				t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+			} else {
+				t.Setenv("KUBERNETES_SERVICE_HOST", "")
+				t.Setenv("KUBERNETES_SERVICE_PORT", "")
+			}
+			original := inClusterConfig
+			t.Cleanup(func() { inClusterConfig = original })
+			inClusterConfig = func() (*rest.Config, error) {
+				if tc.inClusterErr != nil {
+					return nil, tc.inClusterErr
+				}
+				return &rest.Config{Host: "https://10.100.0.1:443"}, nil
+			}
+
+			ac, err := newApiserverClient(tc.nodeClient)
+			if tc.wantErr {
+				g.Expect(err).To(HaveOccurred())
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			if tc.wantNodeClient {
+				g.Expect(ac.clientset).To(BeIdenticalTo(kubernetes.Interface(nodeClientset)))
+			} else {
+				g.Expect(ac.clientset).NotTo(BeIdenticalTo(kubernetes.Interface(nodeClientset)))
 			}
 		})
 	}

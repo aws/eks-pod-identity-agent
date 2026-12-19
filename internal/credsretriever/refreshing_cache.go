@@ -38,6 +38,8 @@ type cachedCredentialRetriever struct {
 	// tokenValidator performs local JWT validation when available
 	tokenValidator atomic.Value // stores tokenValidator interface
 	tvInitInFlight atomic.Bool
+	// tokenValidatorOpts configures the validator tryInitTokenValidator builds
+	tokenValidatorOpts validation.TokenValidatorOpts
 }
 
 // type assertion
@@ -66,6 +68,9 @@ type CachedCredentialRetrieverOpts struct {
 	// AuthoritativeDelegate fetches credentials on a miss: EKS Auth.
 	AuthoritativeDelegate credentials.CredentialRetriever
 	TokenValidator        tokenValidator
+	// TokenValidatorOpts configures the validator the retriever builds in the
+	// background when TokenValidator is nil or failed to initialize.
+	TokenValidatorOpts validation.TokenValidatorOpts
 }
 
 // NewCachedCredentialRetriever creates a credential retriever that serves and
@@ -84,6 +89,7 @@ func newCachedCredentialRetriever(opts CachedCredentialRetrieverOpts) *cachedCre
 		delegate:                   opts.Delegate,
 		authoritativeDelegate:      opts.AuthoritativeDelegate,
 		internalActiveRequestCache: expiring.NewLru[string, error](opts.Cache.MaxSize(), 0, 0),
+		tokenValidatorOpts:         opts.TokenValidatorOpts,
 	}
 	if opts.TokenValidator != nil {
 		retriever.tokenValidator.Store(opts.TokenValidator)
@@ -205,7 +211,7 @@ func (r *cachedCredentialRetriever) tryInitTokenValidator(ctx context.Context) {
 	go func() {
 		defer r.tvInitInFlight.Store(false)
 		log := logger.FromContext(ctx)
-		newTv, err := validation.NewTokenValidator(ctx)
+		newTv, err := validation.NewTokenValidator(ctx, r.tokenValidatorOpts)
 		if err != nil {
 			log.Infof("Token validator init failed: %v", err)
 			return
