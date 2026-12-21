@@ -3,6 +3,7 @@ package validation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -258,6 +259,94 @@ func TestFetchPublicKeysWithFallback(t *testing.T) {
 				g.Expect(err).ToNot(HaveOccurred())
 				g.Expect(jwks.Keys).To(HaveLen(tc.wantKeys))
 			}
+		})
+	}
+}
+
+// TestNewApiserverClient verifies the validator keeps the agent's ServiceAccount
+// in a pod and uses the node client only outside one, such as on EKS Auto Mode.
+func TestNewApiserverClient(t *testing.T) {
+	const inClusterHost, nodeHost = "10.100.0.1:443", "node-kubeconfig.example:443"
+	inClusterErr := errors.New("token file missing")
+	var built *rest.Config // the config the client was last built from
+	nodeConfig := func() (*rest.Config, error) {
+		built = &rest.Config{Host: "https://" + nodeHost}
+		return built, nil
+	}
+
+	tests := []struct {
+		name         string
+		inPod        bool
+		inClusterErr error
+		nodeConfig   func() (*rest.Config, error)
+		wantErr      bool
+		wantHost     string
+	}{
+		{
+			name:  "in a pod uses the in-cluster config",
+			inPod: true,
+			nodeConfig: func() (*rest.Config, error) {
+				return nil, errors.New("node config must not be built in a pod")
+			},
+			wantHost: inClusterHost,
+		},
+		{
+			name:         "in a pod with a broken in-cluster config fails without the node config",
+			inPod:        true,
+			inClusterErr: inClusterErr,
+			nodeConfig:   nodeConfig,
+			wantErr:      true,
+		},
+		{
+			name:       "outside a pod uses the node config",
+			nodeConfig: nodeConfig,
+			wantHost:   nodeHost,
+		},
+		{
+			name: "outside a pod fails when the node config can't be built",
+			nodeConfig: func() (*rest.Config, error) {
+				return nil, errors.New("bad kubeconfig")
+			},
+			wantErr: true,
+		},
+		{
+			name:    "outside a pod without a node config fails",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			if tc.inPod {
+				t.Setenv("KUBERNETES_SERVICE_HOST", "10.100.0.1")
+				t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+			} else {
+				t.Setenv("KUBERNETES_SERVICE_HOST", "")
+				t.Setenv("KUBERNETES_SERVICE_PORT", "")
+			}
+			original := inClusterConfig
+			t.Cleanup(func() { inClusterConfig = original })
+			inClusterConfig = func() (*rest.Config, error) {
+				if tc.inClusterErr != nil {
+					return nil, tc.inClusterErr
+				}
+				built = &rest.Config{Host: "https://" + inClusterHost}
+				return built, nil
+			}
+
+			built = nil
+			ac, err := newApiserverClient(tc.nodeConfig)
+			if tc.wantErr {
+				g.Expect(err).To(HaveOccurred())
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			restClient := ac.clientset.Discovery().RESTClient().(*rest.RESTClient)
+			g.Expect(restClient.Get().URL().Host).To(Equal(tc.wantHost))
+			// Both paths get the same rate limits.
+			g.Expect(built.QPS).To(BeNumerically("==", apiserverQPS))
+			g.Expect(built.Burst).To(Equal(apiserverQPS))
 		})
 	}
 }
