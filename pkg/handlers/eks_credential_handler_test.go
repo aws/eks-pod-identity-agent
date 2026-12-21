@@ -582,20 +582,15 @@ func TestEksCredentialHandler_AuthorizesOnAcceptedAddress(t *testing.T) {
 	}
 }
 
-// TestTokenValidatorOpts verifies the token validator gets a node client only
-// with --node-kubeconfig, and keeps the endpoint override either way.
+// TestTokenValidatorOpts verifies the token validator gets a node config only
+// with --node-kubeconfig.
 func TestTokenValidatorOpts(t *testing.T) {
-	withoutKubeconfig := tokenValidatorOpts(EksCredentialHandlerOpts{
-		ClusterName:        "test-cluster",
-		EndpointOverridden: true,
-	})
-	assert.Nil(t, withoutKubeconfig.NodeClient)
-	assert.True(t, withoutKubeconfig.EndpointOverridden)
+	withoutKubeconfig := tokenValidatorOpts(EksCredentialHandlerOpts{ClusterName: "test-cluster"})
+	assert.Nil(t, withoutKubeconfig.NodeConfig)
 
 	withKubeconfig := tokenValidatorOpts(EksCredentialHandlerOpts{
 		ClusterName:    "test-cluster",
 		NodeKubeconfig: "/etc/kubernetes/eks-pod-identity-agent/kubeconfig",
 	})
-	assert.NotNil(t, withKubeconfig.NodeClient)
-	assert.False(t, withKubeconfig.EndpointOverridden)
+	assert.NotNil(t, withKubeconfig.NodeConfig)
 }

@@ -11,7 +11,6 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
 	_ "go.amzn.com/eks/eks-pod-identity-agent/internal/test"
@@ -267,49 +266,51 @@ func TestFetchPublicKeysWithFallback(t *testing.T) {
 // TestNewApiserverClient verifies the validator keeps the agent's ServiceAccount
 // in a pod and uses the node client only outside one, such as on EKS Auto Mode.
 func TestNewApiserverClient(t *testing.T) {
-	nodeClientset := fake.NewClientset()
+	const inClusterHost, nodeHost = "10.100.0.1:443", "node-kubeconfig.example:443"
 	inClusterErr := errors.New("token file missing")
+	var built *rest.Config // the config the client was last built from
+	nodeConfig := func() (*rest.Config, error) {
+		built = &rest.Config{Host: "https://" + nodeHost}
+		return built, nil
+	}
 
 	tests := []struct {
-		name           string
-		inPod          bool
-		inClusterErr   error
-		nodeClient     func() (kubernetes.Interface, error)
-		wantErr        bool
-		wantNodeClient bool
+		name         string
+		inPod        bool
+		inClusterErr error
+		nodeConfig   func() (*rest.Config, error)
+		wantErr      bool
+		wantHost     string
 	}{
 		{
 			name:  "in a pod uses the in-cluster config",
 			inPod: true,
-			nodeClient: func() (kubernetes.Interface, error) {
-				return nil, errors.New("node client must not be built in a pod")
+			nodeConfig: func() (*rest.Config, error) {
+				return nil, errors.New("node config must not be built in a pod")
 			},
+			wantHost: inClusterHost,
 		},
 		{
-			name:         "in a pod with a broken in-cluster config fails without the node client",
+			name:         "in a pod with a broken in-cluster config fails without the node config",
 			inPod:        true,
 			inClusterErr: inClusterErr,
-			nodeClient: func() (kubernetes.Interface, error) {
-				return nodeClientset, nil
-			},
-			wantErr: true,
+			nodeConfig:   nodeConfig,
+			wantErr:      true,
 		},
 		{
-			name: "outside a pod uses the node client",
-			nodeClient: func() (kubernetes.Interface, error) {
-				return nodeClientset, nil
-			},
-			wantNodeClient: true,
+			name:       "outside a pod uses the node config",
+			nodeConfig: nodeConfig,
+			wantHost:   nodeHost,
 		},
 		{
-			name: "outside a pod fails when the node client can't be built",
-			nodeClient: func() (kubernetes.Interface, error) {
+			name: "outside a pod fails when the node config can't be built",
+			nodeConfig: func() (*rest.Config, error) {
 				return nil, errors.New("bad kubeconfig")
 			},
 			wantErr: true,
 		},
 		{
-			name:    "outside a pod without a node client fails",
+			name:    "outside a pod without a node config fails",
 			wantErr: true,
 		},
 	}
@@ -330,20 +331,22 @@ func TestNewApiserverClient(t *testing.T) {
 				if tc.inClusterErr != nil {
 					return nil, tc.inClusterErr
 				}
-				return &rest.Config{Host: "https://10.100.0.1:443"}, nil
+				built = &rest.Config{Host: "https://" + inClusterHost}
+				return built, nil
 			}
 
-			ac, err := newApiserverClient(tc.nodeClient)
+			built = nil
+			ac, err := newApiserverClient(tc.nodeConfig)
 			if tc.wantErr {
 				g.Expect(err).To(HaveOccurred())
 				return
 			}
 			g.Expect(err).NotTo(HaveOccurred())
-			if tc.wantNodeClient {
-				g.Expect(ac.clientset).To(BeIdenticalTo(kubernetes.Interface(nodeClientset)))
-			} else {
-				g.Expect(ac.clientset).NotTo(BeIdenticalTo(kubernetes.Interface(nodeClientset)))
-			}
+			restClient := ac.clientset.Discovery().RESTClient().(*rest.RESTClient)
+			g.Expect(restClient.Get().URL().Host).To(Equal(tc.wantHost))
+			// Both paths get the same rate limits.
+			g.Expect(built.QPS).To(BeNumerically("==", apiserverQPS))
+			g.Expect(built.Burst).To(Equal(apiserverQPS))
 		})
 	}
 }

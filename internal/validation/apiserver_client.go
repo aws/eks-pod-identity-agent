@@ -45,24 +45,13 @@ func inPod() bool {
 // system:service-account-issuer-discovery binding already lets read the JWKS, so
 // pod installs keep that identity even when --node-kubeconfig is set. Outside a
 // pod, such as the systemd unit on EKS Auto Mode, there is no ServiceAccount, so
-// it uses nodeClient, which authenticates as the node; the node identity then
+// it uses nodeConfig, which authenticates as the node; the node identity then
 // needs its own grant to read the JWKS. With neither there is no client, and
-// local validation is skipped.
-func newApiserverClient(nodeClient func() (kubernetes.Interface, error)) (*apiserverClient, error) {
-	if !inPod() {
-		if nodeClient == nil {
-			return nil, errors.New("not running in a pod and no node client configured")
-		}
-		clientset, err := nodeClient()
-		if err != nil {
-			return nil, fmt.Errorf("failed to create node kubernetes client: %w", err)
-		}
-		return &apiserverClient{clientset: clientset}, nil
-	}
-
-	config, err := inClusterConfig()
+// local validation is skipped. Either way the client gets the same rate limits.
+func newApiserverClient(nodeConfig func() (*rest.Config, error)) (*apiserverClient, error) {
+	config, err := apiserverConfig(nodeConfig)
 	if err != nil {
-		return nil, fmt.Errorf("failed to build in-cluster config: %w", err)
+		return nil, err
 	}
 	config.QPS = apiserverQPS
 	config.Burst = apiserverQPS
@@ -73,6 +62,26 @@ func newApiserverClient(nodeClient func() (kubernetes.Interface, error)) (*apise
 	}
 
 	return &apiserverClient{clientset: clientset}, nil
+}
+
+// apiserverConfig returns the in-cluster config in a pod, and nodeConfig's
+// outside one.
+func apiserverConfig(nodeConfig func() (*rest.Config, error)) (*rest.Config, error) {
+	if inPod() {
+		config, err := inClusterConfig()
+		if err != nil {
+			return nil, fmt.Errorf("failed to build in-cluster config: %w", err)
+		}
+		return config, nil
+	}
+	if nodeConfig == nil {
+		return nil, errors.New("not running in a pod and no node client configured")
+	}
+	config, err := nodeConfig()
+	if err != nil {
+		return nil, fmt.Errorf("failed to build node client config: %w", err)
+	}
+	return config, nil
 }
 
 // fetchPublicKeys fetches JWKS from the apiserver using the /openid/v1/jwks endpoint.

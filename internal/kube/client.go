@@ -1,5 +1,5 @@
-// Package kube builds the Kubernetes client the workload identity path reaches
-// the API server with, and resolves the agent's own node name from it.
+// Package kube builds the Kubernetes client the agent reaches the API server
+// with as the node, and resolves the agent's own node name from it.
 //
 // The client authenticates as the node identity (system:node:<nodeName>) rather
 // than as the agent's ServiceAccount. That is what makes the node-scoped reads
@@ -15,12 +15,6 @@
 // credentials, the node's role, the way the kubelet's exec plugin does on EKS. The
 // token is aws-iam-authenticator's own, and the agent image ships no exec plugin,
 // so it never runs one.
-//
-// internal/validation/apiserver_client.go builds its own client for JWKS
-// fetching. In a pod that is rest.InClusterConfig() (the agent's ServiceAccount),
-// which does not require the node identity. Only outside a pod, such as the
-// systemd unit on EKS Auto Mode, where there is no ServiceAccount, does it use a
-// client built here, so there the node identity must be allowed to read the JWKS.
 package kube
 
 import (
@@ -70,7 +64,7 @@ var inClusterConfig = rest.InClusterConfig
 // is intended to be shared across every node-credentialed consumer so its rate
 // limiter bounds total API-server traffic.
 func NewNodeClient(opts NodeClientOpts) (kubernetes.Interface, error) {
-	config, err := nodeClientConfig(opts)
+	config, err := NodeClientConfig(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +78,10 @@ func NewNodeClient(opts NodeClientOpts) (kubernetes.Interface, error) {
 	return clientset, nil
 }
 
-// nodeClientConfig resolves opts to the rest.Config the node client is built from.
-func nodeClientConfig(opts NodeClientOpts) (*rest.Config, error) {
+// NodeClientConfig resolves opts to the rest.Config the node client is built from:
+// the API server and CA, authenticating as the node. It leaves the rate limits
+// unset, so a caller building its own clientset from it sets its own.
+func NodeClientConfig(opts NodeClientOpts) (*rest.Config, error) {
 	if opts.KubeconfigPath == "" {
 		config, err := inClusterConfig()
 		if err != nil {

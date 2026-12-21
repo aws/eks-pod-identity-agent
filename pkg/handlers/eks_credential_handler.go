@@ -20,7 +20,7 @@ import (
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/session"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/validation"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/credentials"
-	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/errors"
 )
@@ -114,6 +114,9 @@ func NewCredentialManager(ctx context.Context, opts EksCredentialHandlerOpts) Cr
 	if err != nil {
 		log.Infof("failed to initialize token validator: %v", err)
 	}
+	if tv != nil {
+		tv.EndpointOverridden = opts.EndpointOverridden
+	}
 
 	return newCredentialManager(ctx, opts, credcache.Opts{}, credentialsRetriever, authSvc, tv)
 }
@@ -158,13 +161,13 @@ func newCredentialManager(ctx context.Context, opts EksCredentialHandlerOpts, ca
 }
 
 // tokenValidatorOpts returns the options the token validator is built with. A
-// NodeClient is set only with opts.NodeKubeconfig, and builds the same node
-// client workload identity uses.
+// NodeConfig is set only with opts.NodeKubeconfig, and resolves the same node
+// config workload identity's client is built from.
 func tokenValidatorOpts(opts EksCredentialHandlerOpts) validation.TokenValidatorOpts {
-	tvOpts := validation.TokenValidatorOpts{EndpointOverridden: opts.EndpointOverridden}
+	var tvOpts validation.TokenValidatorOpts
 	if opts.NodeKubeconfig != "" {
-		tvOpts.NodeClient = func() (kubernetes.Interface, error) {
-			return kube.NewNodeClient(kube.NodeClientOpts{
+		tvOpts.NodeConfig = func() (*rest.Config, error) {
+			return kube.NodeClientConfig(kube.NodeClientOpts{
 				KubeconfigPath: opts.NodeKubeconfig,
 				Cfg:            opts.Cfg,
 				ClusterName:    opts.ClusterName,
