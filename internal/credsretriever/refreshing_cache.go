@@ -120,22 +120,27 @@ func (r *cachedCredentialRetriever) GetIamCredentials(ctx context.Context,
 	ctx = logger.ContextWithField(ctx, "podUID", podUID)
 	log = logger.FromContext(ctx)
 
-	for i := 0; i <= defaultActiveRequestRetries; i++ {
+	for i := 0; ; i++ {
 		if resp, done := r.tryServingFromCache(ctx, podUID, request); done {
 			return resp, nil, nil
 		}
 
-		if !r.waitForActiveRequest(ctx, request.ServiceAccountToken, i) {
+		// Add is atomic: only one caller per token claims the request.
+		if r.internalActiveRequestCache.Add(request.ServiceAccountToken, nil) == nil {
+			defer r.internalActiveRequestCache.Delete(request.ServiceAccountToken)
+			// The previous owner may have stored creds before releasing.
+			if resp, ok := r.cachedForToken(podUID, request.ServiceAccountToken); ok {
+				return resp, nil, nil
+			}
 			break
 		}
-	}
 
-	if _, ok := r.internalActiveRequestCache.Get(request.ServiceAccountToken); ok {
-		log.Warnf("Failed to complete active request in %v tries", defaultActiveRequestRetries)
+		if i >= defaultActiveRequestRetries {
+			log.Warnf("Failed to complete active request in %v tries", defaultActiveRequestRetries)
+			break
+		}
+		r.waitForActiveRequest(ctx, i)
 	}
-
-	r.internalActiveRequestCache.Add(request.ServiceAccountToken, nil)
-	defer r.internalActiveRequestCache.Delete(request.ServiceAccountToken)
 
 	log.WithField("cache-hit", 0).Tracef("Could not find entry in cache, requesting creds from delegate")
 	r.cache.RecordMiss()
@@ -195,6 +200,18 @@ func (r *cachedCredentialRetriever) tryServingFromCache(ctx context.Context,
 	return val.Credentials, true
 }
 
+// cachedForToken returns cached credentials stored for exactly this token.
+func (r *cachedCredentialRetriever) cachedForToken(podUID, token string) (*credentials.EksCredentialsResponse, bool) {
+	val, ok := r.cache.Get(podUID)
+	if !ok || val.Request == nil || val.Request.ServiceAccountToken != token {
+		return nil, false
+	}
+	if _, withinTtl := r.cache.CredentialsWithinValidTtl(val); !withinTtl {
+		return nil, false
+	}
+	return val.Credentials, true
+}
+
 // tryInitTokenValidator kicks off a background token validator initialization
 // if no other goroutine is already doing so. Uses an atomic CAS so that
 // callers never block — they just skip if init is already in progress.
@@ -214,22 +231,13 @@ func (r *cachedCredentialRetriever) tryInitTokenValidator(ctx context.Context) {
 	}()
 }
 
-// waitForActiveRequest checks if there's an in-flight request for the same token.
-// Returns true if the caller should continue waiting (i.e. keep looping), false to break out.
-func (r *cachedCredentialRetriever) waitForActiveRequest(ctx context.Context,
-	token string, attempt int) bool {
-	log := logger.FromContext(ctx)
-
-	if _, ok := r.internalActiveRequestCache.Get(token); !ok {
-		return false
-	}
+// waitForActiveRequest waits once for another caller's in-flight request for
+// the same token.
+func (r *cachedCredentialRetriever) waitForActiveRequest(ctx context.Context, attempt int) {
 	if attempt > 0 {
-		log.Infof("Waiting for active request with %v tries", attempt)
+		logger.FromContext(ctx).Infof("Waiting for active request with %v tries", attempt)
 	}
-	if attempt < defaultActiveRequestRetries {
-		time.Sleep(defaultActiveRequestWaitTime)
-	}
-	return true
+	time.Sleep(defaultActiveRequestWaitTime)
 }
 
 func (r *cachedCredentialRetriever) callDelegateAndCache(ctx context.Context,
