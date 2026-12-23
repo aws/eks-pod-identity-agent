@@ -10,6 +10,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"go.amzn.com/eks/eks-pod-identity-agent/configuration"
 	_ "go.amzn.com/eks/eks-pod-identity-agent/internal/test"
+	"go.amzn.com/eks/eks-pod-identity-agent/pkg/initalizer/iproute/mockiproute"
 	"go.uber.org/mock/gomock"
 )
 
@@ -41,13 +42,13 @@ func TestAgentLink_SetupRouteTableForAddrFamily(t *testing.T) {
 
 	testCases := []struct {
 		name        string
-		handleCalls func(handle *MockNetlinkHandle)
+		handleCalls func(handle *mockiproute.MockNetlinkHandle)
 		addrFamily  AddrFamily
 		error       error
 	}{
 		{
 			name: "creates a route if there are no routes in default table",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().RouteList(nil, 1).
 						Return(nil, nil),
@@ -59,7 +60,7 @@ func TestAgentLink_SetupRouteTableForAddrFamily(t *testing.T) {
 		},
 		{
 			name: "creates a route if there are some routes that don't match in route table",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().RouteList(nil, 1).
 						Return([]netlink.Route{otherRouteDst, otherRouteGw}, nil),
@@ -71,7 +72,7 @@ func TestAgentLink_SetupRouteTableForAddrFamily(t *testing.T) {
 		},
 		{
 			name: "errors out if route is already assigned to other interface",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().RouteList(nil, 1).
 						Return([]netlink.Route{invalidRoute}, nil),
@@ -82,7 +83,7 @@ func TestAgentLink_SetupRouteTableForAddrFamily(t *testing.T) {
 		},
 		{
 			name: "creates a route even if there is another device that encapsulates the cidr",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().RouteList(nil, 1).
 						Return([]netlink.Route{cidrOverlapRouteCidr}, nil),
@@ -94,7 +95,7 @@ func TestAgentLink_SetupRouteTableForAddrFamily(t *testing.T) {
 		},
 		{
 			name: "doesn't create the route if it exists",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().RouteList(nil, 1).
 						Return([]netlink.Route{expectedRoute}, nil),
@@ -111,7 +112,7 @@ func TestAgentLink_SetupRouteTableForAddrFamily(t *testing.T) {
 			defer ctrl.Finish()
 
 			// setup
-			handle := NewMockNetlinkHandle(ctrl)
+			handle := mockiproute.NewMockNetlinkHandle(ctrl)
 			if tc.handleCalls != nil {
 				tc.handleCalls(handle)
 			}

@@ -16,7 +16,7 @@ import (
 
 	. "github.com/onsi/gomega"
 	"go.amzn.com/eks/eks-pod-identity-agent/configuration"
-	"go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/eksauth"
+	"go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/eksauth/mockeksauth"
 	_ "go.amzn.com/eks/eks-pod-identity-agent/internal/test"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/validation"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/credentials"
@@ -118,7 +118,7 @@ func TestEksCredentialServer(t *testing.T) {
 			httpMux := http.NewServeMux()
 
 			// setup the handler
-			eksAuthMockService := eksauth.NewMockIface(controller)
+			eksAuthMockService := mockeksauth.NewMockIface(controller)
 			// The locality check now runs against the address the connection was
 			// accepted on (via http.LocalAddrContextKey), not the Host header, so
 			// the valid-call cases must authorize the loopback IPs the test server

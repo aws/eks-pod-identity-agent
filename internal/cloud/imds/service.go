@@ -57,7 +57,7 @@ func (r *rateLimitedHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	return r.client.Do(req)
 }
 
-//go:generate mockgen.sh imds $GOFILE
+//go:generate mockgen.sh mockimds $GOFILE mockimds
 
 type Iface interface {
 	GetIamCredentials(ctx context.Context,

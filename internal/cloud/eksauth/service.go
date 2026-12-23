@@ -16,7 +16,7 @@ import (
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/credentials"
 )
 
-//go:generate mockgen.sh eksauth $GOFILE
+//go:generate mockgen.sh mockeksauth $GOFILE mockeksauth
 
 type Iface interface {
 	// GetIamCredentials fetches IAM credentials for a pod from EKS Auth.
