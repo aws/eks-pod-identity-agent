@@ -2,7 +2,7 @@ package iproute
 
 import "github.com/vishvananda/netlink"
 
-//go:generate mockgen.sh iproute $GOFILE
+//go:generate mockgen.sh mockiproute $GOFILE mockiproute
 
 type (
 	// NetlinkHandle abstracts the required methods used by the AgentLinkRetriever and AgentLink

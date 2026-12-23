@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.amzn.com/eks/eks-pod-identity-agent/configuration"
-	"go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/eksauth"
+	"go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/eksauth/mockeksauth"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/imds"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/credcache"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/credsretriever"
@@ -110,7 +110,7 @@ func TestEksCredentialHandler_GetIamCredentialsHandler(t *testing.T) {
 			defer controller.Finish()
 
 			// setup
-			eksAuthService := eksauth.NewMockIface(controller)
+			eksAuthService := mockeksauth.NewMockIface(controller)
 			handler := EksCredentialHandler{
 				CredentialRetriever: eksAuthService,
 				RequestValidator:    validation.DefaultCredentialValidator{},
@@ -400,7 +400,7 @@ func TestEndToEnd_CredentialChain_ReturnsCorrectSource(t *testing.T) {
 			}
 
 			// Program eksauth: it should only be called when we expect fallback.
-			mockAuth := eksauth.NewMockIface(ctrl)
+			mockAuth := mockeksauth.NewMockIface(ctrl)
 			mockAuth.EXPECT().String().Return("auth").AnyTimes()
 			if tt.authCalled {
 				mockAuth.EXPECT().GetIamCredentials(gomock.Any(), gomock.Any()).
@@ -565,7 +565,7 @@ func TestEksCredentialHandler_AuthorizesOnAcceptedAddress(t *testing.T) {
 			controller := gomock.NewController(t)
 			defer controller.Finish()
 
-			eksAuthService := eksauth.NewMockIface(controller)
+			eksAuthService := mockeksauth.NewMockIface(controller)
 			handler := EksCredentialHandler{
 				CredentialRetriever: eksAuthService,
 				RequestValidator:    validation.DefaultCredentialValidator{},

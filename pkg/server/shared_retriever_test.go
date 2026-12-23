@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 	"go.uber.org/mock/gomock"
 
-	"go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/eksauth"
+	"go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/eksauth/mockeksauth"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/handlers"
 )
 
@@ -16,7 +16,7 @@ import (
 // is how cmd shares one credential cache across bind hosts.
 func TestNewEksCredentialServer_ServesFromTheGivenRetriever(t *testing.T) {
 	g := NewWithT(t)
-	shared := eksauth.NewMockIface(gomock.NewController(t))
+	shared := mockeksauth.NewMockIface(gomock.NewController(t))
 	opts := handlers.EksCredentialHandlerOpts{ClusterName: "cluster-a", CredentialRetriever: shared}
 
 	for _, addr := range []string{"169.254.170.23:80", "[fd00:ec2::23]:80"} {

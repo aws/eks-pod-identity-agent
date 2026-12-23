@@ -11,7 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/eksauth/types"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	"go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/eksauth"
+	"go.amzn.com/eks/eks-pod-identity-agent/internal/cloud/eksauth/mockeksauth"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/credcache"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/test"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/credentials"
@@ -680,7 +680,7 @@ func TestCachedCredentialRetriever_UncachedPodDelegateFailure_ReturnsEmptyCreden
 	defer ctrl.Finish()
 	ctx := context.Background()
 
-	delegate := eksauth.NewMockIface(ctrl)
+	delegate := mockeksauth.NewMockIface(ctrl)
 
 	retriever := newTestRetriever(credcache.Opts{
 		RenewalTtl:      time.Hour,

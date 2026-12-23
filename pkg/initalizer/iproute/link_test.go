@@ -11,6 +11,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"go.amzn.com/eks/eks-pod-identity-agent/configuration"
 	_ "go.amzn.com/eks/eks-pod-identity-agent/internal/test"
+	"go.amzn.com/eks/eks-pod-identity-agent/pkg/initalizer/iproute/mockiproute"
 	"go.uber.org/mock/gomock"
 )
 
@@ -22,12 +23,12 @@ func TestAgentLinkRetriever_CreateOrGetLink(t *testing.T) {
 
 	testCases := []struct {
 		name        string
-		handleCalls func(handle *MockNetlinkHandle)
+		handleCalls func(handle *mockiproute.MockNetlinkHandle)
 		error       error
 	}{
 		{
 			name: "creates a link if its not there",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().LinkByName(configuration.AgentLinkName).Return(nil, netlink.LinkNotFoundError{}),
 					handle.EXPECT().LinkAdd(gomock.Any()).Return(nil),
@@ -37,7 +38,7 @@ func TestAgentLinkRetriever_CreateOrGetLink(t *testing.T) {
 		},
 		{
 			name: "link creation fails",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().LinkByName(configuration.AgentLinkName).Return(nil, netlink.LinkNotFoundError{}),
 					handle.EXPECT().LinkAdd(gomock.Any()).Return(assert.AnError),
@@ -47,7 +48,7 @@ func TestAgentLinkRetriever_CreateOrGetLink(t *testing.T) {
 		},
 		{
 			name: "does not create a link if there is one present",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().LinkByName(configuration.AgentLinkName).Return(dummyLink, nil),
 				)
@@ -55,7 +56,7 @@ func TestAgentLinkRetriever_CreateOrGetLink(t *testing.T) {
 		},
 		{
 			name: "unknown error stops execution",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().LinkByName(configuration.AgentLinkName).Return(nil, assert.AnError),
 				)
@@ -71,7 +72,7 @@ func TestAgentLinkRetriever_CreateOrGetLink(t *testing.T) {
 			defer ctrl.Finish()
 
 			// setup
-			handle := NewMockNetlinkHandle(ctrl)
+			handle := mockiproute.NewMockNetlinkHandle(ctrl)
 			if tc.handleCalls != nil {
 				tc.handleCalls(handle)
 			}
@@ -117,13 +118,13 @@ func TestAgentLink_SetupForAddrFamily(t *testing.T) {
 
 	testCases := []struct {
 		name        string
-		handleCalls func(handle *MockNetlinkHandle)
+		handleCalls func(handle *mockiproute.MockNetlinkHandle)
 		addrFamily  AddrFamily
 		error       error
 	}{
 		{
 			name: "associates addr if the interface doesnt have it but no other associated",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					// call to search for addr and return empty list
 					handle.EXPECT().AddrList(dummyLink, 1).
@@ -140,7 +141,7 @@ func TestAgentLink_SetupForAddrFamily(t *testing.T) {
 		},
 		{
 			name: "associates addr if the interface doesnt have it but other addr associated",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					// call to search for addr but return an existing one not matching target
 					handle.EXPECT().AddrList(dummyLink, 1).
@@ -157,7 +158,7 @@ func TestAgentLink_SetupForAddrFamily(t *testing.T) {
 		},
 		{
 			name: "does not associated if there is already an overlapping cidr to interface",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					// call to search for addr & return one with matching cidr
 					handle.EXPECT().AddrList(dummyLink, 1).
@@ -171,7 +172,7 @@ func TestAgentLink_SetupForAddrFamily(t *testing.T) {
 		},
 		{
 			name: "does not associated if there is one association present",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					// call to search for addr
 					handle.EXPECT().AddrList(dummyLink, 1).
@@ -185,7 +186,7 @@ func TestAgentLink_SetupForAddrFamily(t *testing.T) {
 		},
 		{
 			name: "stops execution if listing addresses fails",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					// call to search for addr but returned error
 					handle.EXPECT().AddrList(dummyLink, 1).
@@ -200,7 +201,7 @@ func TestAgentLink_SetupForAddrFamily(t *testing.T) {
 		},
 		{
 			name: "stops execution if adding address fails",
-			handleCalls: func(handle *MockNetlinkHandle) {
+			handleCalls: func(handle *mockiproute.MockNetlinkHandle) {
 				gomock.InOrder(
 					handle.EXPECT().AddrList(dummyLink, 1).
 						Return([]netlink.Addr{*otherAddr}, nil),
@@ -230,7 +231,7 @@ func TestAgentLink_SetupForAddrFamily(t *testing.T) {
 			defer ctrl.Finish()
 
 			// setup
-			handle := NewMockNetlinkHandle(ctrl)
+			handle := mockiproute.NewMockNetlinkHandle(ctrl)
 			if tc.handleCalls != nil {
 				tc.handleCalls(handle)
 			}
