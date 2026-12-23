@@ -585,12 +585,14 @@ func TestCachedCredentialRetriever_GetIamCredentials_ActiveRequestCaching(t *tes
 				credResponses := make(chan EksCredentialsResponseWithError)
 				for j := 0; j < numRequests; j++ {
 					go func() {
+						var response EksCredentialsResponseWithError
+						// Sends even if gomock's Fatalf exits the goroutine.
+						defer func() { credResponses <- response }()
 						cred, _, err := retriever.GetIamCredentials(ctx, &req)
-						response := EksCredentialsResponseWithError{
+						response = EksCredentialsResponseWithError{
 							credentialsResponse: cred,
 							err:                 err,
 						}
-						credResponses <- response
 					}()
 				}
 
@@ -617,6 +619,7 @@ func TestCachedCredentialRetriever_GetIamCredentials_ActiveRequestCaching(t *tes
 					for j, response := range responses {
 						t.Logf("Validating %d without error\n", j)
 						g.Expect(response.err).ToNot(HaveOccurred())
+						g.Expect(response.credentialsResponse).ToNot(BeNil())
 						g.Expect(*response.credentialsResponse).To(Equal(expectedResponse))
 					}
 				}
