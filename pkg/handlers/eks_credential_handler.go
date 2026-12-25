@@ -16,6 +16,7 @@ import (
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/credcache"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/credsretriever"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/middleware/logger"
+	"go.amzn.com/eks/eks-pod-identity-agent/internal/podstore"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/session"
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/validation"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/credentials"
@@ -52,6 +53,11 @@ type EksCredentialHandlerOpts struct {
 	// expiry for one from it. Every other entry, and every entry while it's nil,
 	// refreshes through the general delegate with its stored token.
 	WorkloadIdentityTokens credcache.TokenSource
+	// EnablePodLiveness is --enable-pod-liveness: cmd builds PodStore when it is set.
+	EnablePodLiveness bool
+	// PodStore is the pod store the cache checks before renewing an entry, so
+	// renewals skip pods gone from the node. Nil, or not yet synced, renews as before.
+	PodStore podstore.Interface
 }
 
 var (
@@ -138,6 +144,11 @@ func newCredentialManager(ctx context.Context, opts EksCredentialHandlerOpts, ca
 	cacheOpts.RenewalTtl = opts.CredentialRenewal
 	cacheOpts.MaxSize = opts.MaxCacheSize
 	cacheOpts.RefreshQPS = opts.RefreshQPS
+	// With a pod store, the cache skips renewing credentials for pods that no
+	// longer exist and evicts them promptly.
+	if opts.PodStore != nil {
+		cacheOpts.PodChecker = opts.PodStore
+	}
 	manager.Cache = credcache.New(cacheOpts)
 	retrieverOpts := credsretriever.CachedCredentialRetrieverOpts{
 		Cache:                 manager.Cache,
