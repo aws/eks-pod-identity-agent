@@ -581,3 +581,16 @@ func TestEksCredentialHandler_AuthorizesOnAcceptedAddress(t *testing.T) {
 		})
 	}
 }
+
+// TestTokenValidatorOpts verifies the token validator gets a node config only
+// with --node-kubeconfig.
+func TestTokenValidatorOpts(t *testing.T) {
+	withoutKubeconfig := tokenValidatorOpts(EksCredentialHandlerOpts{ClusterName: "test-cluster"})
+	assert.Nil(t, withoutKubeconfig.NodeConfig)
+
+	withKubeconfig := tokenValidatorOpts(EksCredentialHandlerOpts{
+		ClusterName:    "test-cluster",
+		NodeKubeconfig: "/etc/kubernetes/eks-pod-identity-agent/kubeconfig",
+	})
+	assert.NotNil(t, withKubeconfig.NodeConfig)
+}

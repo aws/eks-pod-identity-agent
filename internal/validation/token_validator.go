@@ -10,6 +10,7 @@ import (
 	"go.amzn.com/eks/eks-pod-identity-agent/internal/middleware/logger"
 	"go.amzn.com/eks/eks-pod-identity-agent/pkg/credentials"
 	pkgerrors "go.amzn.com/eks/eks-pod-identity-agent/pkg/errors"
+	"k8s.io/client-go/rest"
 )
 
 // jwksProvider abstracts fetching a JWK set, allowing the API client to be
@@ -31,8 +32,17 @@ type TokenValidator struct {
 	EndpointOverridden bool   // skip audience validation when endpoint is overridden
 }
 
-func NewTokenValidator(ctx context.Context) (*TokenValidator, error) {
-	ac, err := newApiserverClient()
+// TokenValidatorOpts configures NewTokenValidator.
+type TokenValidatorOpts struct {
+	// NodeConfig builds the config of the client the validator uses when the
+	// agent isn't running in a pod, such as the systemd unit on EKS Auto Mode.
+	// It authenticates as the node, so the node identity must be allowed to GET
+	// /openid/v1/jwks. Nil leaves such an agent without local validation.
+	NodeConfig func() (*rest.Config, error)
+}
+
+func NewTokenValidator(ctx context.Context, opts TokenValidatorOpts) (*TokenValidator, error) {
+	ac, err := newApiserverClient(opts.NodeConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize apiserver client: %w", err)
 	}
