@@ -242,6 +242,19 @@ func New(opts Opts) (*Source, error) {
 	return s, nil
 }
 
+// CachedRenewal reports the current leaf and its already jittered renewal
+// deadline without issuing material. A cold cache returns a nil leaf.
+func (s *Source) CachedRenewal(w *workloadidentity.Workload) (*cryptox509.Certificate, time.Time, error) {
+	if !s.pods.HasPod(w.PodUID) {
+		return nil, time.Time{}, podGone(w)
+	}
+	cached, renewAt, _, ok := s.cache.GetWithRenewExpiry(w.PodUID)
+	if !ok {
+		return nil, time.Time{}, nil
+	}
+	return leaf(cached.svid), renewAt, nil
+}
+
 // X509SVIDs returns the pod's certificate, fetching one if the cache holds nothing usable.
 //
 // The result always holds exactly one certificate, because STS gives a workload one

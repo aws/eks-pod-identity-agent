@@ -849,3 +849,32 @@ func TestPrivateKeyNeverReachesALogLine(t *testing.T) {
 	}
 	assert.NotContains(t, logged, "PRIVATE KEY")
 }
+
+func TestCachedRenewal(t *testing.T) {
+	ca := newTestCA(t)
+	now := time.Now().Truncate(time.Second)
+	w := testWorkload(testPodUID)
+	issuer := &fakeIssuer{respond: func(_ int, req sts.CertificateRequest) (*sts.IssuedCertificate, error) {
+		return ca.issue(t, req.CertificateSigningRequestPEM, testSpiffeID, now, now.Add(4*time.Hour)), nil
+	}}
+	s := newTestSource(t, issuer, testSessions(now.Add(time.Hour)), clockAt(&now), func() float64 { return 0.75 })
+	cert, _, err := s.CachedRenewal(w)
+	require.NoError(t, err)
+	require.Nil(t, cert)
+	require.Zero(t, issuer.calls())
+
+	svids, err := s.X509SVIDs(t.Context(), w)
+	require.NoError(t, err)
+	cert, at, err := s.CachedRenewal(w)
+	require.NoError(t, err)
+	require.Same(t, svids[0].Certificates[0], cert)
+	// The cache already drew jitter. Use exactly that deadline.
+	_, scheduled, _, ok := s.cache.GetWithRenewExpiry(w.PodUID)
+	require.True(t, ok)
+	require.Equal(t, scheduled, at)
+	require.WithinDuration(t, time.Now().Add(126*time.Minute), at, time.Second)
+	s.pods.(*podstoretest.Store).Delete(w.PodUID)
+	_, _, err = s.CachedRenewal(w)
+	require.ErrorIs(t, err, wierrors.ErrUnattestable)
+	require.Equal(t, 1, issuer.calls())
+}
