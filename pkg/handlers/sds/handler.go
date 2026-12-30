@@ -239,6 +239,13 @@ func (h *Handler) streamSecrets(ctx context.Context, stream secretv3.SecretDisco
 			// A client disconnect and a server shutdown both arrive here.
 			return state.Ended(ctx)
 
+		case <-s.renew:
+			// The old agent's cache and its renewal worker are gone.
+			s.renew = nil
+			if err := state.Await(ctx, signals, func() error { return s.sendNamed(ctx) }); err != nil {
+				return err
+			}
+
 		case <-signals:
 			// The channel arrives primed, so a signal can land before Envoy has
 			// named anything. Each pass sends what it reads now, not what the
@@ -331,10 +338,12 @@ type streamState struct {
 	// to its handlers, and an X.509 rotation wakes every stream of the provider.
 	lastSent map[string]*tlsv3.Secret
 
-	// sent counts responses and supplies both the version and the nonce. The
-	// version must be monotonic per stream and the nonce unique per response, and
-	// a response is only sent when something changed, so one counter cannot let
-	// the two disagree.
+	// requested distinguishes the initial subscription from subsequent
+	// interest changes even if no secret has been sent yet.
+	requested bool
+	renew     <-chan time.Time
+
+	// sent supplies the nonce and the sequence component of the version.
 	sent uint64
 
 	// lastNonce is the nonce on the most recent response. A request echoing
@@ -371,6 +380,7 @@ func (s *streamState) applyRequest(log *logrus.Entry, req *discoveryv3.Discovery
 	}
 
 	s.named = requested
+	s.resume(req)
 
 	return true, nil
 }
@@ -379,6 +389,12 @@ func (s *streamState) applyRequest(log *logrus.Entry, req *discoveryv3.Discovery
 // its SdsApi reads only the first resource and rejects a name it did not ask for,
 // and a subset does not read as a deletion of the names it omits.
 func (s *streamState) sendNamed(ctx context.Context) error {
+	if s.waitingForRenewal() {
+		// Retaining Envoy's current certificate completes the initial
+		// request. Do not count hours until renewal as RPC latency.
+		s.rpc.Answered()
+		return nil
+	}
 	for _, r := range s.named {
 		secret, err := s.handler.buildSecret(ctx, s.caller, r)
 		if err != nil {
@@ -407,11 +423,10 @@ func (s *streamState) send(secret *tlsv3.Secret) error {
 	}
 
 	s.sent++
-	version := strconv.FormatUint(s.sent, 10)
-	nonce := version
+	nonce := strconv.FormatUint(s.sent, 10)
 
 	if err := s.stream.Send(&discoveryv3.DiscoveryResponse{
-		VersionInfo: version,
+		VersionInfo: s.version(secret, nonce),
 		Resources:   []*anypb.Any{packed},
 		TypeUrl:     SecretTypeURL,
 		Nonce:       nonce,
