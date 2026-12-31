@@ -137,6 +137,13 @@ env:
 
 fullnameOverride: "eks-pod-identity-agent"
 
+# podLivenessCheck watches this node's pods as the node identity and skips renewing
+# (and promptly evicts) credentials for pods that are gone, cutting needless
+# AssumeRoleForPodIdentity calls under pod churn. Needs the node's IAM role mapped to
+# system:node:<nodeName>, standard on EKS. Off by default; off, the agent renews as before.
+podLivenessCheck:
+  enabled: false
+
 image:
   containerRegistry: "602401143452.dkr.ecr.us-west-2.amazonaws.com"
   pullPolicy: Always
